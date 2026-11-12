@@ -20,8 +20,8 @@ public class RegisterPanel extends JPanel {
     private final Color dangerRed = new Color(220, 53, 69);       // Red 500
 
     // UI Components
-    private JTextField instName, contactName, phoneNumber, contactEmail, pcsField;
-    private JComboBox<String> comboBox, bandwidthBox, nodesBox;
+    private JTextField instName, contactName, phoneNumber, contactEmail, pcsField, lanNodesField;
+    private JComboBox<String> comboBox, bandwidthBox;
     private JCheckBox requirements;
     private JLabel errorLabel;
     private JTextArea billDisplay;
@@ -32,6 +32,8 @@ public class RegisterPanel extends JPanel {
     private double currentHardwareFee = 0.0;
     private int currentBandwidth = 0;
     private boolean isBillCalculated = false;
+    private String calculatedInputSignature;
+    private Runnable onDataChanged;
 
     public RegisterPanel() {
         setLayout(new BorderLayout());
@@ -177,13 +179,12 @@ public class RegisterPanel extends JPanel {
         styleTextField(pcsField);
         pcsField.setBackground(Color.WHITE);
         
-        String[] nodes = {"None (0)", "2-10 Nodes", "11-20 Nodes", "21-40 Nodes", "41-100 Nodes"};
-        nodesBox = new JComboBox<>(nodes);
-        styleComboBox(nodesBox);
-        nodesBox.setBackground(Color.WHITE);
+        lanNodesField = new JTextField("0");
+        styleTextField(lanNodesField);
+        lanNodesField.setBackground(Color.WHITE);
         
         hardwareGrid.add(createInputGroup("Number of PCs (KSh 40,000 each)", pcsField));
-        hardwareGrid.add(createInputGroup("LAN Nodes needed", nodesBox));
+        hardwareGrid.add(createInputGroup("LAN Nodes needed (0 or 2–100)", lanNodesField));
         hardwarePanel.add(hardwareGrid);
 
         registrationPanel.add(hardwarePanel);
@@ -195,7 +196,7 @@ public class RegisterPanel extends JPanel {
             hardwarePanel.setVisible(!isReady);
             if (isReady) {
                 pcsField.setText("0");
-                nodesBox.setSelectedIndex(0);
+                lanNodesField.setText("0");
             }
             revalidate();
             repaint();
@@ -255,8 +256,8 @@ public class RegisterPanel extends JPanel {
         submitBtn.addActionListener(e -> {
             if (!validateInputs()) return;
             
-            if (!isBillCalculated) {
-                errorLabel.setText("Please calculate the bill first to preview charges.");
+            if (!isBillCalculated || !inputSignature().equals(calculatedInputSignature)) {
+                errorLabel.setText("Please calculate the bill again after changing any registration details.");
                 return;
             }
 
@@ -274,14 +275,18 @@ public class RegisterPanel extends JPanel {
             }
 
             String category = comboBox.getSelectedItem().toString();
-            String cName = contactName.getText().trim().toUpperCase();
+            String cName = contactName.getText().trim();
             String cPhone = phoneNumber.getText().trim();
+            boolean ready = requirements.isSelected();
+            int pcCount = ready ? 0 : Integer.parseInt(pcsField.getText().trim());
+            int lanNodes = ready ? 0 : Integer.parseInt(lanNodesField.getText().trim());
 
-            boolean success = dao.registerInstitution(name, category, cName, cPhone, cEmail, currentBandwidth, currentInstallFee, currentHardwareFee);
+            boolean success = dao.registerInstitution(name, category, cName, cPhone, cEmail, currentBandwidth, ready, pcCount, lanNodes);
 
             if (success) {
                 JOptionPane.showMessageDialog(this, "Registration successful! Initial fees recorded.");
                 clearForm();
+                if (onDataChanged != null) onDataChanged.run();
             } else {
                 errorLabel.setText("Registration failed. Check database connection.");
             }
@@ -349,17 +354,35 @@ public class RegisterPanel extends JPanel {
             return false;
         }
 
-        if (!contactEmail.getText().trim().contains("@")) {
+        if (!com.azani.service.ValidationService.isValidEmail(contactEmail.getText().trim())) {
             errorLabel.setText("Please enter a valid email address.");
             return false;
         }
 
-        if (!phoneNumber.getText().trim().matches("^(07|01)\\d{8}$")) {
+        if (!com.azani.service.ValidationService.isValidPhoneNumber(phoneNumber.getText().trim())) {
             errorLabel.setText("Phone number must be exactly 10 digits starting with 07 or 01.");
             return false;
         }
+
+        if (!requirements.isSelected()) {
+            if (!com.azani.service.ValidationService.isNonNegativeInteger(pcsField.getText())) {
+                errorLabel.setText("PC count must be a whole number greater than or equal to zero.");
+                return false;
+            }
+            if (!com.azani.service.ValidationService.isValidLanNodeCount(lanNodesField.getText())) {
+                errorLabel.setText("LAN nodes must be 0 or a whole number from 2 to 100.");
+                return false;
+            }
+        }
         
         return true;
+    }
+
+    private String inputSignature() {
+        return instName.getText().trim() + "|" + comboBox.getSelectedIndex() + "|" + contactName.getText().trim()
+                + "|" + phoneNumber.getText().trim() + "|" + contactEmail.getText().trim() + "|"
+                + bandwidthBox.getSelectedIndex() + "|" + requirements.isSelected() + "|"
+                + pcsField.getText().trim() + "|" + lanNodesField.getText().trim();
     }
 
     private void calculateAndDisplayBill() {
@@ -375,19 +398,8 @@ public class RegisterPanel extends JPanel {
         if (requirements.isSelected()) {
             currentInstallFee = BillingManager.INSTALLATION_FEE_READY;
         } else {
-            int pcCount = 0;
-            String pcText = pcsField.getText().trim();
-            if (pcText.matches("\\d+")) {
-                pcCount = Integer.parseInt(pcText);
-            }
-            
-            int lanNodes = 0;
-            int lanIndex = nodesBox.getSelectedIndex();
-            if (lanIndex == 1) lanNodes = 5;       
-            else if (lanIndex == 2) lanNodes = 15; 
-            else if (lanIndex == 3) lanNodes = 30; 
-            else if (lanIndex == 4) lanNodes = 50; 
-            
+            int pcCount = Integer.parseInt(pcsField.getText().trim());
+            int lanNodes = Integer.parseInt(lanNodesField.getText().trim());
             currentHardwareFee = BillingManager.calculateHardwareCost(pcCount, lanNodes);
         }
 
@@ -401,12 +413,13 @@ public class RegisterPanel extends JPanel {
             bill.append(String.format("Installation Fee:      KSh %,.2f\n", currentInstallFee));
         }
         if (currentHardwareFee > 0) {
-            bill.append(String.format("Hardware & LAN Fees:   KSh %,.2f\n", currentHardwareFee));
+            bill.append(String.format("PC and LAN Fees:       KSh %,.2f\n", currentHardwareFee));
         }
         bill.append("---------------------------------\n");
         bill.append(String.format("TOTAL DUE TODAY:       KSh %,.2f", totalInitial));
         
         billDisplay.setText(bill.toString());
+        calculatedInputSignature = inputSignature();
     }
 
     private void clearForm() {
@@ -416,14 +429,19 @@ public class RegisterPanel extends JPanel {
         phoneNumber.setText("");
         contactEmail.setText("");
         pcsField.setText("0");
-        nodesBox.setSelectedIndex(0);
+        lanNodesField.setText("0");
         requirements.setSelected(false);
         bandwidthBox.setSelectedIndex(0);
         billDisplay.setText("Click 'Calculate Bill' to preview expected charges here...");
         errorLabel.setText(" ");
         isBillCalculated = false;
+        calculatedInputSignature = null;
         
         // Reset dynamic panel
         hardwarePanel.setVisible(true);
+    }
+
+    public void setOnDataChanged(Runnable listener) {
+        this.onDataChanged = listener;
     }
 }

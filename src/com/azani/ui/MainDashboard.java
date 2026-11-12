@@ -42,6 +42,8 @@ public class MainDashboard extends JFrame {
         RegisterPanel registrationPage = new RegisterPanel();
         BillingPanel paymentsPage = new BillingPanel();
         ReportsPanel reportsPage = new ReportsPanel();
+        registrationPage.setOnDataChanged(homePage::loadRealData);
+        paymentsPage.setOnDataChanged(homePage::loadRealData);
 
         contentPanel.add(homePage, "HOME");
         contentPanel.add(registrationPage, "REGISTER");
@@ -112,6 +114,7 @@ public class MainDashboard extends JFrame {
         addMenuLogic(registrationBtn, "REGISTER", cardLayout, contentPanel, allButtons);
         addMenuLogic(paymentsBtn, "PAYMENTS", cardLayout, contentPanel, allButtons);
         addMenuLogic(reportsBtn, "REPORTS", cardLayout, contentPanel, allButtons);
+        reportsBtn.addActionListener(e -> reportsPage.loadReportData());
         
         // Set Dashboard as active by default
         activeButton = dashboardBtn;
@@ -242,7 +245,7 @@ public class MainDashboard extends JFrame {
             javax.swing.UIManager.put("defaultFont", new java.awt.Font("Segoe UI", java.awt.Font.PLAIN, 14));
             
             // 2. Apply the FlatLightLaf theme
-            javax.swing.UIManager.setLookAndFeel(new com.formdev.flatlaf.FlatLightLaf());
+            javax.swing.UIManager.setLookAndFeel("com.formdev.flatlaf.FlatLightLaf");
 
             // 3. Customize FlatLaf properties for rounded corners
             javax.swing.UIManager.put("Button.arc", 8);

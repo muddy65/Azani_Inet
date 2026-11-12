@@ -1,5 +1,7 @@
 package com.azani.dao;
 
+import com.azani.service.BillingManager;
+
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -7,147 +9,163 @@ import java.sql.SQLException;
 
 public class PaymentDAO {
 
-    /**
-     * Retrieves the current billing status and pending fees for an institution.
-     * Used to calculate the exact amount due before processing a payment.
-     * Returns an array: [0] = status, [1] = monthly_cost, [2] = fine_amount, [3] = reconnection_fee
-     */
+    /** Returns status, monthly cost, fine, and reconnection fee for one institution. */
     public String[] getClientBillingDetails(int institutionId) {
-        String sql = "SELECT connection_status, monthly_cost, fine_amount, reconnection_fee " +
-                     "FROM subscriptions WHERE institution_id = ?";
-                     
+        String sql = "SELECT connection_status, monthly_cost, fine_amount, reconnection_fee, " +
+                "CASE WHEN billing_period < STR_TO_DATE(DATE_FORMAT(CURRENT_DATE, '%Y-%m-01'), '%Y-%m-%d') THEN 1 ELSE 0 END AS bill_due " +
+                "FROM subscriptions WHERE institution_id = ?";
         try (Connection conn = DatabaseHelper.getConnection();
              PreparedStatement pstmt = conn.prepareStatement(sql)) {
-             
             pstmt.setInt(1, institutionId);
-            ResultSet rs = pstmt.executeQuery();
-            
-            if (rs.next()) {
-                return new String[]{
-                    rs.getString("connection_status"),
-                    String.valueOf(rs.getDouble("monthly_cost")),
-                    String.valueOf(rs.getDouble("fine_amount")),
-                    String.valueOf(rs.getDouble("reconnection_fee"))
-                };
+            try (ResultSet rs = pstmt.executeQuery()) {
+                if (!rs.next()) return null;
+                return new String[]{rs.getString("connection_status"),
+                        String.valueOf(rs.getDouble("monthly_cost")),
+                        String.valueOf(rs.getDouble("fine_amount")),
+                        String.valueOf(rs.getDouble("reconnection_fee")),
+                        String.valueOf(rs.getBoolean("bill_due"))};
             }
         } catch (SQLException e) {
-            e.printStackTrace();
+            System.err.println("Error fetching billing details: " + e.getMessage());
+            return null;
         }
-        return null;
     }
 
-    /**
-     * Records a new transaction and automatically clears any pending fines or reconnection fees.
-     * Restores the institution's status to 'ACTIVE' upon successful payment.
-     */
+    /** Records only a full payment for the balance currently due, then restores service. */
     public boolean processPayment(int institutionId, String paymentType, double amount) {
-        String insertPayment = "INSERT INTO payments (institution_id, payment_type, amount, payment_date) " +
-                               "VALUES (?, ?, ?, CURRENT_DATE)";
-                               
-        // Resets fines and restores active status[cite: 6]
-        String updateStatus = "UPDATE subscriptions SET connection_status = 'ACTIVE', " +
-                              "fine_amount = 0.00, reconnection_fee = 0.00 " +
-                              "WHERE institution_id = ?";
-                    
-        try (Connection conn = DatabaseHelper.getConnection()) {
-            // 1. Record the financial transaction
-            try (PreparedStatement pstmt1 = conn.prepareStatement(insertPayment)) {
-                pstmt1.setInt(1, institutionId);
-                pstmt1.setString(2, paymentType);
-                pstmt1.setDouble(3, amount);
-                pstmt1.executeUpdate();
-            }
+        if (!Double.isFinite(amount) || amount <= 0) return false;
+        String lockSql = "SELECT connection_status, monthly_cost, fine_amount, reconnection_fee, " +
+                "CASE WHEN billing_period < STR_TO_DATE(DATE_FORMAT(CURRENT_DATE, '%Y-%m-01'), '%Y-%m-%d') THEN 1 ELSE 0 END AS bill_due " +
+                "FROM subscriptions WHERE institution_id = ? FOR UPDATE";
+        String insertSql = "INSERT INTO payments (institution_id, payment_type, amount, payment_date, billing_period) " +
+                "VALUES (?, ?, ?, CURRENT_DATE, STR_TO_DATE(DATE_FORMAT(CURRENT_DATE, '%Y-%m-01'), '%Y-%m-%d'))";
+        String updateSql = "UPDATE subscriptions SET connection_status='ACTIVE', fine_amount=0.00, " +
+                "reconnection_fee=0.00, overdue_since=NULL, " +
+                "billing_period=STR_TO_DATE(DATE_FORMAT(CURRENT_DATE, '%Y-%m-01'), '%Y-%m-%d') " +
+                "WHERE institution_id=?";
 
-            // 2. Clear penalties and restore connection status
-            try (PreparedStatement pstmt2 = conn.prepareStatement(updateStatus)) {
-                pstmt2.setInt(1, institutionId);
-                pstmt2.executeUpdate();
+        try (Connection conn = DatabaseHelper.getConnection()) {
+            conn.setAutoCommit(false);
+            try {
+                String status;
+                double monthlyCost;
+                double fine;
+                double reconnection;
+                boolean billDue;
+                try (PreparedStatement lockStmt = conn.prepareStatement(lockSql)) {
+                    lockStmt.setInt(1, institutionId);
+                    try (ResultSet rs = lockStmt.executeQuery()) {
+                        if (!rs.next()) throw new SQLException("Subscription was not found.");
+                        status = rs.getString("connection_status");
+                        monthlyCost = rs.getDouble("monthly_cost");
+                        fine = rs.getDouble("fine_amount");
+                        reconnection = rs.getDouble("reconnection_fee");
+                        billDue = rs.getBoolean("bill_due");
+                    }
+                }
+
+                String requiredType = "ACTIVE".equals(status) ? "Monthly Bill" : "Overdue/Reconnection";
+                if (!requiredType.equals(paymentType)) throw new SQLException("Payment type does not match the subscription status.");
+                if ("ACTIVE".equals(status) && !billDue) {
+                    throw new SQLException("This institution has already paid the current billing month.");
+                }
+                double expected = BillingManager.roundMoney(monthlyCost + fine + reconnection);
+                if (Math.abs(BillingManager.roundMoney(amount) - expected) > 0.009) {
+                    throw new SQLException("Payment must equal the full amount due: KSh " + String.format("%,.2f", expected));
+                }
+
+                try (PreparedStatement insertStmt = conn.prepareStatement(insertSql)) {
+                    insertStmt.setInt(1, institutionId);
+                    insertStmt.setString(2, paymentType);
+                    insertStmt.setDouble(3, expected);
+                    insertStmt.executeUpdate();
+                }
+                try (PreparedStatement updateStmt = conn.prepareStatement(updateSql)) {
+                    updateStmt.setInt(1, institutionId);
+                    if (updateStmt.executeUpdate() != 1) throw new SQLException("Subscription status was not updated.");
+                }
+                conn.commit();
+                return true;
+            } catch (Exception e) {
+                conn.rollback();
+                System.err.println("Payment was not recorded: " + e.getMessage());
+                return false;
+            } finally {
+                conn.setAutoCommit(true);
             }
-            return true;
-            
         } catch (SQLException e) {
             System.err.println("Error processing payment: " + e.getMessage());
             return false;
         }
     }
 
-    /**
-     * Processes a bandwidth upgrade, applies the discounted rate, and updates the subscription.
-     * Applies a 10% discount to the upgraded bandwidth tier[cite: 6].
-     */
+    /** Applies a higher bandwidth tier only to an active subscription and records its discounted monthly charge. */
     public boolean upgradeBandwidth(int institutionId, int newBandwidth, double discountedMonthlyCost, double paymentAmount) {
-        String insertPayment = "INSERT INTO payments (institution_id, payment_type, amount, payment_date) " +
-                               "VALUES (?, 'Bandwidth Upgrade', ?, CURRENT_DATE)";
-                               
-        String updateSubscription = "UPDATE subscriptions SET bandwidth_mbps = ?, monthly_cost = ?, " +
-                                    "connection_status = 'ACTIVE', fine_amount = 0.00, reconnection_fee = 0.00 " +
-                                    "WHERE institution_id = ?";
-                                    
-        try (Connection conn = DatabaseHelper.getConnection()) {
-            // 1. Record the upgrade payment
-            try (PreparedStatement pstmt1 = conn.prepareStatement(insertPayment)) {
-                pstmt1.setInt(1, institutionId);
-                pstmt1.setDouble(2, paymentAmount);
-                pstmt1.executeUpdate();
-            }
+        double expectedCost;
+        try {
+            expectedCost = BillingManager.calculateUpgradeCost(newBandwidth);
+        } catch (IllegalArgumentException e) {
+            return false;
+        }
+        if (Math.abs(BillingManager.roundMoney(discountedMonthlyCost) - expectedCost) > 0.009
+                || Math.abs(BillingManager.roundMoney(paymentAmount) - expectedCost) > 0.009) return false;
 
-            // 2. Update the bandwidth tier and new discounted monthly cost
-            try (PreparedStatement pstmt2 = conn.prepareStatement(updateSubscription)) {
-                pstmt2.setInt(1, newBandwidth);
-                pstmt2.setDouble(2, discountedMonthlyCost);
-                pstmt2.setInt(3, institutionId);
-                pstmt2.executeUpdate();
+        String lockSql = "SELECT bandwidth_mbps, connection_status FROM subscriptions WHERE institution_id=? FOR UPDATE";
+        String insertSql = "INSERT INTO payments (institution_id, payment_type, amount, payment_date, billing_period) " +
+                "VALUES (?, 'Bandwidth Upgrade', ?, CURRENT_DATE, STR_TO_DATE(DATE_FORMAT(CURRENT_DATE, '%Y-%m-01'), '%Y-%m-%d'))";
+        String updateSql = "UPDATE subscriptions SET bandwidth_mbps=?, monthly_cost=?, " +
+                "billing_period=STR_TO_DATE(DATE_FORMAT(CURRENT_DATE, '%Y-%m-01'), '%Y-%m-%d') " +
+                "WHERE institution_id=? AND connection_status='ACTIVE'";
+
+        try (Connection conn = DatabaseHelper.getConnection()) {
+            conn.setAutoCommit(false);
+            try {
+                try (PreparedStatement lockStmt = conn.prepareStatement(lockSql)) {
+                    lockStmt.setInt(1, institutionId);
+                    try (ResultSet rs = lockStmt.executeQuery()) {
+                        if (!rs.next() || !"ACTIVE".equals(rs.getString("connection_status"))
+                                || newBandwidth <= rs.getInt("bandwidth_mbps")) {
+                            throw new SQLException("Only active clients can upgrade to a higher bandwidth tier.");
+                        }
+                    }
+                }
+                try (PreparedStatement updateStmt = conn.prepareStatement(updateSql)) {
+                    updateStmt.setInt(1, newBandwidth);
+                    updateStmt.setDouble(2, expectedCost);
+                    updateStmt.setInt(3, institutionId);
+                    if (updateStmt.executeUpdate() != 1) throw new SQLException("Subscription was not updated.");
+                }
+                try (PreparedStatement insertStmt = conn.prepareStatement(insertSql)) {
+                    insertStmt.setInt(1, institutionId);
+                    insertStmt.setDouble(2, expectedCost);
+                    insertStmt.executeUpdate();
+                }
+                conn.commit();
+                return true;
+            } catch (Exception e) {
+                conn.rollback();
+                System.err.println("Bandwidth upgrade was not recorded: " + e.getMessage());
+                return false;
+            } finally {
+                conn.setAutoCommit(true);
             }
-            return true;
-            
         } catch (SQLException e) {
             System.err.println("Error processing bandwidth upgrade: " + e.getMessage());
             return false;
         }
     }
 
-    /**
-     * Calculates the total revenue collected for a specific payment type.
-     */
     public double getTotalRevenueByType(String paymentType) {
-        String sql = "SELECT SUM(amount) AS total FROM payments WHERE payment_type = ?";
-        double total = 0.0;
-        
+        String sql = "SELECT COALESCE(SUM(amount), 0) AS total FROM payments WHERE payment_type = ?";
         try (Connection conn = DatabaseHelper.getConnection();
              PreparedStatement pstmt = conn.prepareStatement(sql)) {
-             
             pstmt.setString(1, paymentType);
-            
             try (ResultSet rs = pstmt.executeQuery()) {
-                if (rs.next()) {
-                    total = rs.getDouble("total");
-                }
+                return rs.next() ? rs.getDouble("total") : 0.0;
             }
-            
         } catch (SQLException e) {
             System.err.println("Error calculating revenue by type: " + e.getMessage());
-        }
-        
-        return total;
-    }
-
-    /**
-     * Fetches all institutions that have overdue payments.
-     */
-    public ResultSet getDefaulters() {
-        String sql = "SELECT i.institution_id, i.name, i.category, s.monthly_cost " +
-                     "FROM institutions i " +
-                     "JOIN subscriptions s ON i.institution_id = s.institution_id " +
-                     "WHERE s.connection_status = 'OVERDUE'";
-        
-        try {
-            Connection conn = DatabaseHelper.getConnection();
-            PreparedStatement pstmt = conn.prepareStatement(sql);
-            return pstmt.executeQuery();
-            
-        } catch (SQLException e) {
-            System.err.println("Error fetching defaulters: " + e.getMessage());
-            return null;
+            return 0.0;
         }
     }
 }

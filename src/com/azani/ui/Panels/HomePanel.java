@@ -7,7 +7,6 @@ import javax.swing.table.DefaultTableCellRenderer;
 import javax.swing.table.DefaultTableModel;
 import javax.swing.table.JTableHeader;
 import java.awt.*;
-import java.sql.ResultSet;
 import java.awt.event.ComponentAdapter;
 import java.awt.event.ComponentEvent;
 import java.util.Vector;
@@ -250,23 +249,7 @@ public class HomePanel extends JPanel {
                 double lifetimeRev = dao.getTotalLifetimeRevenue();
 
                 // Collect table rows into a data structure while in the background
-                Vector<Object[]> rows = new Vector<>();
-                try (ResultSet rs = dao.getRecentRegistrations()) {
-                    if (rs != null) {
-                        while (rs.next()) {
-                            String index = rs.getString("institution_id");
-                            String name = rs.getString("name");
-                            String category = rs.getString("category");
-                            int bandwidth = rs.getInt("bandwidth_mbps");
-                            String status = rs.getString("connection_status");
-
-                            String bandwidthText = (bandwidth > 0) ? bandwidth + " MBPS" : "Pending Setup";
-                            String statusText = (status != null) ? status : "Pending";
-
-                            rows.add(new Object[]{index, name, category, bandwidthText, statusText});
-                        }
-                    }
-                }
+                Vector<Object[]> rows = new Vector<>(dao.getRecentRegistrations());
 
                 return new DashboardData(activeCount, revenue, defaulters, disconnected, lifetimeRev, rows);
             }

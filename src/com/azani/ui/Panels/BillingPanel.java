@@ -18,6 +18,7 @@ public class BillingPanel extends JPanel {
     private JTextField searchArea;
     private JTextField amountPaid;
     private JTextArea billPreview;
+    private JButton recordBtn;
     private JComboBox<String> bandwidthCombo;
     private JLabel discountDisplay;
     
@@ -25,6 +26,7 @@ public class BillingPanel extends JPanel {
     private String currentPaymentType = "Monthly Bill";
     private int currentSelectedBandwidth = 0;
     private double currentDiscountedCost = 0.0;
+    private Runnable onDataChanged;
 
     public BillingPanel() {
         setLayout(new BorderLayout());
@@ -111,12 +113,13 @@ public class BillingPanel extends JPanel {
         amountPaid.setPreferredSize(new Dimension(0, 45)); 
         amountPaid.setMaximumSize(new Dimension(Integer.MAX_VALUE, 45));
 
-        JButton recordBtn = new JButton("Record Payment");
+        recordBtn = new JButton("Record Payment");
         recordBtn.setFont(new Font("Segoe UI", Font.BOLD, 15));
         recordBtn.setForeground(Color.WHITE);
         recordBtn.setFocusPainted(false);
         recordBtn.setBorderPainted(false);
         recordBtn.setAlignmentX(Component.LEFT_ALIGNMENT);
+        recordBtn.setEnabled(false);
         recordBtn.setPreferredSize(new Dimension(0, 45)); 
         recordBtn.setMaximumSize(new Dimension(Integer.MAX_VALUE, 45));
         applyHoverEffect(recordBtn, textDark, new Color(30, 41, 59)); // Slate 800 Hover
@@ -265,8 +268,10 @@ public class BillingPanel extends JPanel {
                         double monthly = Double.parseDouble(billingDetails[1]);
                         double fine = Double.parseDouble(billingDetails[2]);
                         double recon = Double.parseDouble(billingDetails[3]);
-                        
+                        boolean billDue = Boolean.parseBoolean(billingDetails[4]);
+                        boolean canPay = !"ACTIVE".equals(status) || billDue;
                         double totalDue = monthly + fine + recon;
+                        suggestionLabel.putClientProperty("selected_status", status);
                         
                         if (status.equals("DISCONNECTED") || status.equals("OVERDUE")) {
                             currentPaymentType = "Overdue/Reconnection";
@@ -282,11 +287,17 @@ public class BillingPanel extends JPanel {
                         if (recon > 0) preview.append(String.format("Reconnection Fee:   KSh %,.2f\n", recon));
                         
                         preview.append("--------------------------------------\n");
-                        preview.append(String.format("TOTAL AMOUNT DUE:   KSh %,.2f", totalDue));
+                        if (canPay) {
+                            preview.append(String.format("TOTAL AMOUNT DUE:   KSh %,.2f", totalDue));
+                        } else {
+                            preview.append("No monthly payment is due yet. The current month is already paid.");
+                            totalDue = 0.0;
+                        }
                         
                         billPreview.setText(preview.toString());
                         amountPaid.setText(String.valueOf(totalDue));
-                        suggestionLabel.setText("Ready for payment processing.");
+                        recordBtn.setEnabled(canPay);
+                        suggestionLabel.setText(canPay ? "Ready for payment processing." : "Current billing period already paid.");
                     }
                 }
             }
@@ -309,8 +320,9 @@ public class BillingPanel extends JPanel {
                 String clientName = (String) suggestionLabel.getClientProperty("inst_name");
                 JOptionPane.showMessageDialog(this, "KSh " + amount + " payment successfully recorded!\n" + clientName + " is now Active.");
                 resetBillingForm();
+                if (onDataChanged != null) onDataChanged.run();
             } else {
-                JOptionPane.showMessageDialog(this, "Database error. Could not record payment.", "Error", JOptionPane.ERROR_MESSAGE);
+                JOptionPane.showMessageDialog(this, "Payment was rejected. Verify the full amount due and database connection.", "Payment Not Recorded", JOptionPane.ERROR_MESSAGE);
             }
         });
 
@@ -336,6 +348,7 @@ public class BillingPanel extends JPanel {
         upgradeBtn.addActionListener(e -> {
             String instIdStr = (String) suggestionLabel.getClientProperty("inst_id");
             String currentBwStr = (String) suggestionLabel.getClientProperty("current_bw");
+            String selectedStatus = (String) suggestionLabel.getClientProperty("selected_status");
             
             if (instIdStr == null || instIdStr.isEmpty()) {
                 JOptionPane.showMessageDialog(this, "Please search and select a client from the left panel first to apply the upgrade.", "Select Client", JOptionPane.WARNING_MESSAGE);
@@ -344,6 +357,11 @@ public class BillingPanel extends JPanel {
             
             if (currentSelectedBandwidth == 0) {
                 JOptionPane.showMessageDialog(this, "Please select a new bandwidth tier.", "Notice", JOptionPane.WARNING_MESSAGE);
+                return;
+            }
+
+            if (!"ACTIVE".equals(selectedStatus)) {
+                JOptionPane.showMessageDialog(this, "Only active clients can upgrade bandwidth. Clear the outstanding balance first.", "Client Not Active", JOptionPane.WARNING_MESSAGE);
                 return;
             }
 
@@ -363,6 +381,7 @@ public class BillingPanel extends JPanel {
                 String clientName = (String) suggestionLabel.getClientProperty("inst_name");
                 JOptionPane.showMessageDialog(this, "Upgrade Successful!\n" + clientName + " upgraded to " + currentSelectedBandwidth + " MBPS.");
                 resetBillingForm();
+                if (onDataChanged != null) onDataChanged.run();
             } else {
                 JOptionPane.showMessageDialog(this, "Database error. Could not apply upgrade.", "Error", JOptionPane.ERROR_MESSAGE);
             }
@@ -396,14 +415,22 @@ public class BillingPanel extends JPanel {
 
     private void resetBillingForm() {
         searchArea.setText("");
+        recordBtn.setEnabled(false);
         amountPaid.setText("0.00");
         billPreview.setText("Search and select a client to preview their bill...");
         suggestionLabel.setText("Start typing to search...");
         suggestionLabel.putClientProperty("inst_id", null);
         suggestionLabel.putClientProperty("inst_name", null);
         suggestionLabel.putClientProperty("current_bw", null);
+        suggestionLabel.putClientProperty("selected_status", null);
         bandwidthCombo.setSelectedIndex(0);
         discountDisplay.setText("KSh 0.00");
         currentPaymentType = "Monthly Bill";
+        currentSelectedBandwidth = 0;
+        currentDiscountedCost = 0.0;
+    }
+
+    public void setOnDataChanged(Runnable listener) {
+        this.onDataChanged = listener;
     }
 }

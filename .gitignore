@@ -4,9 +4,14 @@ mysql.session.sql
 # Ignore compiled Java classes
 *.class
 
-# Ignore build directories and packaging inputs
+# Environment-specific database credentials
+.env
+.env.*
+!.env.example
+
+# Generated compiler output and application packages
+out/
 build/
 app_input/
-
-*.jar# Ignore environment variables
-.env
+# Ignore dependency and generated application JARs
+*.jar

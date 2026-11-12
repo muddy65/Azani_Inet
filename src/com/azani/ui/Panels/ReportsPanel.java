@@ -18,7 +18,7 @@ public class ReportsPanel extends JPanel {
     private final Color primaryAccent = new Color(14, 165, 233);  // Sky Blue 500
     private final Color dangerRed = new Color(239, 68, 68);       // Red 500
 
-    private DefaultTableModel defaultersModel, disconnectedModel, infraModel, revenueModel, contactsModel;
+    private DefaultTableModel defaultersModel, disconnectedModel, infraModel, revenueModel, contactsModel, institutionChargesModel;
     private JTable disconnectedTable;
 
     public ReportsPanel() {
@@ -57,9 +57,11 @@ public class ReportsPanel extends JPanel {
         JButton disconnectedBtn = new JButton("Disconnected");
         JButton infraBtn = new JButton("Infrastructure");
         JButton revenueBtn = new JButton("Category Revenue");
-        JButton contactsBtn = new JButton("Contact Directory");
+        revenueBtn.setText("Category Charges");
+        JButton contactsBtn = new JButton("Registered Institutions");
+        JButton institutionChargesBtn = new JButton("Institution Services");
         
-        JButton[] tabs = {defaultersBtn, disconnectedBtn, infraBtn, revenueBtn, contactsBtn};
+        JButton[] tabs = {defaultersBtn, disconnectedBtn, infraBtn, revenueBtn, contactsBtn, institutionChargesBtn};
         for (JButton btn : tabs) {
             styleTabButton(btn);
             topSec.add(btn);
@@ -78,7 +80,7 @@ public class ReportsPanel extends JPanel {
         defaultersModel = new DefaultTableModel(new String[]{"ID", "Institution Name", "Category", "Monthly Bill", "Fine Surcharged"}, 0);
         cardsPanel.add(createTablePanel(defaultersModel, null), "DEFAULTERS");
 
-        disconnectedModel = new DefaultTableModel(new String[]{"ID", "Institution Name", "Category", "Unpaid Balance"}, 0);
+        disconnectedModel = new DefaultTableModel(new String[]{"ID", "Institution Name", "Category", "Monthly", "Fine", "Reconnection", "Total Due"}, 0);
         disconnectedTable = new JTable(disconnectedModel);
         styleTable(disconnectedTable);
         disconnectedTable.setRowSelectionAllowed(true); 
@@ -102,14 +104,17 @@ public class ReportsPanel extends JPanel {
         discPage.add(btnWrapper, BorderLayout.SOUTH);
         cardsPanel.add(discPage, "DISCONNECTED");
 
-        infraModel = new DefaultTableModel(new String[]{"Institution Name", "Category", "Hardware/LAN Fees Paid", "Installation Fees Paid"}, 0);
+        infraModel = new DefaultTableModel(new String[]{"ID", "Institution", "Category", "Ready", "PCs", "LAN Nodes", "PC Cost", "LAN Cost", "Legacy Hardware", "Installation", "Total Infrastructure Cost"}, 0);
         cardsPanel.add(createTablePanel(infraModel, null), "INFRA");
 
-        revenueModel = new DefaultTableModel(new String[]{"Category", "Total Revenue Collected"}, 0);
+        revenueModel = new DefaultTableModel(new String[]{"Category", "Monthly Charges", "Overdue Fines", "Reconnection Fees", "Total Due"}, 0);
         cardsPanel.add(createTablePanel(revenueModel, null), "REVENUE");
 
-        contactsModel = new DefaultTableModel(new String[]{"Institution", "Contact Person", "Phone Number", "Email Address"}, 0);
+        contactsModel = new DefaultTableModel(new String[]{"ID", "Institution", "Category", "Contact Person", "Phone", "Email", "Registered", "Bandwidth", "Monthly Cost", "Status"}, 0);
         cardsPanel.add(createTablePanel(contactsModel, null), "CONTACTS");
+
+        institutionChargesModel = new DefaultTableModel(new String[]{"ID", "Institution", "Category", "Registration Fees", "Installation Fees", "Computer Fees", "LAN Fees", "Monthly Payments Received", "Late Payments Received", "Upgrade Payments Received", "Current Monthly Charge", "Overdue Fine", "Reconnection Fee", "Total Current/Initial Charges"}, 0);
+        cardsPanel.add(createTablePanel(institutionChargesModel, null), "INSTITUTION_CHARGES");
 
         // --- 5. TAB SWAPPING ---
         defaultersBtn.addActionListener(e -> { cardLayout.show(cardsPanel, "DEFAULTERS"); setActiveTab(tabs, defaultersBtn); });
@@ -117,6 +122,7 @@ public class ReportsPanel extends JPanel {
         infraBtn.addActionListener(e -> { cardLayout.show(cardsPanel, "INFRA"); setActiveTab(tabs, infraBtn); });
         revenueBtn.addActionListener(e -> { cardLayout.show(cardsPanel, "REVENUE"); setActiveTab(tabs, revenueBtn); });
         contactsBtn.addActionListener(e -> { cardLayout.show(cardsPanel, "CONTACTS"); setActiveTab(tabs, contactsBtn); });
+        institutionChargesBtn.addActionListener(e -> { cardLayout.show(cardsPanel, "INSTITUTION_CHARGES"); setActiveTab(tabs, institutionChargesBtn); });
 
         mainPanel.add(topSec, BorderLayout.NORTH);
         mainPanel.add(cardsPanel, BorderLayout.CENTER);
@@ -252,6 +258,7 @@ public class ReportsPanel extends JPanel {
         infraModel.setRowCount(0);
         revenueModel.setRowCount(0);
         contactsModel.setRowCount(0);
+        institutionChargesModel.setRowCount(0);
         
         InstitutionDAO dao = new InstitutionDAO();
         
@@ -259,16 +266,28 @@ public class ReportsPanel extends JPanel {
             defaultersModel.addRow(new Object[]{row[0], row[1], row[2], "KSh " + row[3], "KSh " + row[4]});
         }
         for (Object[] row : dao.getDisconnectedReport()) {
-            disconnectedModel.addRow(new Object[]{row[0], row[1], row[2], "KSh " + row[3]});
+            disconnectedModel.addRow(new Object[]{row[0], row[1], row[2], currency(row[3]), currency(row[4]), currency(row[5]), currency(row[6])});
         }
         for (Object[] row : dao.getInfrastructureReport()) {
-            infraModel.addRow(new Object[]{row[0], row[1], "KSh " + row[2], "KSh " + row[3]});
+            infraModel.addRow(new Object[]{row[0], row[1], row[2], row[3], row[4], row[5], currency(row[6]), currency(row[7]), currency(row[8]), currency(row[9]), currency(row[10])});
         }
         for (Object[] row : dao.getCategoryRevenueReport()) {
-            revenueModel.addRow(new Object[]{row[0], "KSh " + row[1]});
+            revenueModel.addRow(new Object[]{row[0], currency(row[1]), currency(row[2]), currency(row[3]), currency(row[4])});
         }
         for (Object[] row : dao.getContactsDirectory()) {
-            contactsModel.addRow(row);
+            Object[] displayRow = row.clone();
+            displayRow[7] = row[7] == null || ((Number) row[7]).intValue() == 0 ? "Pending" : row[7] + " Mbps";
+            displayRow[8] = row[8] == null ? "—" : currency(row[8]);
+            contactsModel.addRow(displayRow);
         }
+        for (Object[] row : dao.getInstitutionChargesReport()) {
+            Object[] displayRow = row.clone();
+            for (int index = 3; index < displayRow.length; index++) displayRow[index] = currency(displayRow[index]);
+            institutionChargesModel.addRow(displayRow);
+        }
+    }
+
+    private String currency(Object value) {
+        return String.format("KSh %,.2f", ((Number) value).doubleValue());
     }
 }

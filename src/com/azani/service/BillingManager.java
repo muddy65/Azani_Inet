@@ -1,7 +1,10 @@
 package com.azani.service;
 
-public class BillingManager{
-    // ----FIXED PROJECT CONSTANTS----
+import java.math.BigDecimal;
+import java.math.RoundingMode;
+
+/** Business calculations for Azani ISP fees and monthly billing. */
+public final class BillingManager {
     public static final double REGISTRATION_FEE = 8500.00;
     public static final double INSTALLATION_FEE_READY = 10000.00;
     public static final double PC_COST = 40000.00;
@@ -9,62 +12,65 @@ public class BillingManager{
     public static final double OVERDUE_FINE_RATE = 0.15;
     public static final double UPGRADE_DISCOUNT_RATE = 0.10;
 
-    /**
-     * Determines the  corredt monthly cost 
-     */
-    public static double getMonthlyBandwidthCost(int bandwidthMbps){
-        switch(bandwidthMbps){
-            case 4: return 1200.00;
-            case 10: return 2000.00;
-            case 20: return 3500.00;
-            case 25: return 4000.00;
-            case 50: return 7000.00;
-            default: return 0.00;
-        }
+    private BillingManager() {}
+
+    public static double getMonthlyBandwidthCost(int bandwidthMbps) {
+        return switch (bandwidthMbps) {
+            case 4 -> 1200.00;
+            case 10 -> 2000.00;
+            case 20 -> 3500.00;
+            case 25 -> 4000.00;
+            case 50 -> 7000.00;
+            default -> throw new IllegalArgumentException("Unsupported bandwidth tier: " + bandwidthMbps + " Mbps");
+        };
     }
 
-    /**
-     * Calculates hardware costs if an institution is NOT READY
-     * 
-     */
-    public static double calculateHardwareCost(int pcCount, int lanNodes){
-        double totalPcCost = pcCount * PC_COST;
-        double totalLanCost = 0.00;
-
-        //Tiered LAN pricing 
-        if(lanNodes >= 2 && lanNodes <= 10){
-            totalLanCost = 10000.00;
-        }else if(lanNodes >= 11 && lanNodes <= 20){
-            totalLanCost = 20000.00;
-        }else if(lanNodes >= 21 && lanNodes <= 40){
-            totalLanCost = 30000.00;
-        }else if(lanNodes >= 41 && lanNodes <=100){
-            totalLanCost = 40000.00;
-        }
-        return totalPcCost + totalLanCost;
+    public static double calculateHardwareCost(int pcCount, int lanNodes) {
+        validateInfrastructureCounts(pcCount, lanNodes);
+        return calculatePcCost(pcCount) + calculateLanCost(lanNodes);
     }
 
-    /**
-     * Applies the 10% discount to the new bandwidth cost for upgrading institutions
-     */
-    public static double calculateUpgradeCost(int newBandwidthMbps){
+    public static double calculatePcCost(int pcCount) {
+        if (pcCount < 0) throw new IllegalArgumentException("PC count cannot be negative.");
+        return pcCount * PC_COST;
+    }
+
+    public static double calculateLanCost(int lanNodes) {
+        if (lanNodes == 0) return 0.00;
+        if (lanNodes >= 2 && lanNodes <= 10) return 10000.00;
+        if (lanNodes <= 20 && lanNodes >= 11) return 20000.00;
+        if (lanNodes <= 40 && lanNodes >= 21) return 30000.00;
+        if (lanNodes <= 100 && lanNodes >= 41) return 40000.00;
+        throw new IllegalArgumentException("LAN nodes must be 0 or between 2 and 100.");
+    }
+
+    public static double calculateUpgradeCost(int newBandwidthMbps) {
         double standardCost = getMonthlyBandwidthCost(newBandwidthMbps);
-        double discount = standardCost * UPGRADE_DISCOUNT_RATE;
-        return standardCost- discount;
-    }
-    /**
-     * Calculates the 15% fine on ovverdue monthly bill
-     */
-    public static double calculateOverdueFine(double amountDue){
-        return amountDue * OVERDUE_FINE_RATE;
+        return roundMoney(standardCost * (1.0 - UPGRADE_DISCOUNT_RATE));
     }
 
-    /**
-     * Calculates the total amount a disconnected client must pay to get back online
-     * 
-     */
-    public static double calculateReconnectionTotal(double originalMonthlyCost){
-        double fine = calculateOverdueFine(originalMonthlyCost);
-        return originalMonthlyCost + fine + RECONNECTION_FEE;
+    public static double calculateOverdueFine(double amountDue) {
+        if (amountDue < 0) throw new IllegalArgumentException("Amount cannot be negative.");
+        return roundMoney(amountDue * OVERDUE_FINE_RATE);
+    }
+
+    public static double calculateReconnectionTotal(double monthlyCost, double fine) {
+        if (monthlyCost < 0 || fine < 0) throw new IllegalArgumentException("Amounts cannot be negative.");
+        return roundMoney(monthlyCost + fine + RECONNECTION_FEE);
+    }
+
+    public static double calculateReconnectionTotal(double monthlyCost) {
+        return calculateReconnectionTotal(monthlyCost, calculateOverdueFine(monthlyCost));
+    }
+
+    public static double roundMoney(double amount) {
+        return BigDecimal.valueOf(amount).setScale(2, RoundingMode.HALF_UP).doubleValue();
+    }
+
+    private static void validateInfrastructureCounts(int pcCount, int lanNodes) {
+        if (pcCount < 0) throw new IllegalArgumentException("PC count cannot be negative.");
+        if (lanNodes != 0 && (lanNodes < 2 || lanNodes > 100)) {
+            throw new IllegalArgumentException("LAN nodes must be 0 or between 2 and 100.");
+        }
     }
 }
