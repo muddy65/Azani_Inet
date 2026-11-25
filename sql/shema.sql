@@ -1,8 +1,8 @@
 -- Azani ISP database schema. This script is safe to rerun and does not drop data.
-CREATE DATABASE IF NOT EXISTS defaultdb
+CREATE DATABASE IF NOT EXISTS azani_isp
     CHARACTER SET utf8mb4
     COLLATE utf8mb4_unicode_ci;
-USE defaultdb;
+USE azani_isp;
 
 CREATE TABLE IF NOT EXISTS institutions (
     institution_id INT AUTO_INCREMENT PRIMARY KEY,

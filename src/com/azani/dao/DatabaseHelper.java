@@ -6,9 +6,9 @@ import java.sql.SQLException;
 
 /** Opens connections to the local Azani ISP MySQL database. */
 public final class DatabaseHelper {
-    private static final String URL = "jdbc:mysql://dapP6JGuxKvqYht.root:mLDmgeVe59NSO8Sg@gateway01.eu-central-1.prod.aws.tidbcloud.com:4000/defaultdb";//"jdbc:mysql://localhost:3306/azani_isp";
-    private static final String USER = "dapP6JGuxKvqYht.root";//"muddy";
-    private static final String PASSWORD = "mLDmgeVe59NSO8Sg";//"@muddy";
+    private static final String URL = /*"jdbc:mysql://dapP6JGuxKvqYht.root:mLDmgeVe59NSO8Sg@gateway01.eu-central-1.prod.aws.tidbcloud.com:4000/defaultdb";*/"jdbc:mysql://localhost:3306/azani_isp";
+    private static final String USER = /*"dapP6JGuxKvqYht.root";*/"muddy";
+    private static final String PASSWORD = /*"mLDmgeVe59NSO8Sg";*/"@muddy";
 
     private DatabaseHelper() {}
 

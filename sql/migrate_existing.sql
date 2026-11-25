@@ -1,6 +1,6 @@
 -- Run once against an existing azani_isp database before starting the updated app.
 -- This migration preserves current records. It cannot reconstruct historical PC/LAN counts.
-USE defaultdb;
+USE azani_isp;
 
 SET @ddl = IF(
     (SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'subscriptions' AND COLUMN_NAME = 'billing_period') = 0,

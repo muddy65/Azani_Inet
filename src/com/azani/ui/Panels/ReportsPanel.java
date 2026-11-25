@@ -6,6 +6,7 @@ import javax.swing.table.DefaultTableCellRenderer;
 import javax.swing.table.DefaultTableModel;
 import javax.swing.table.JTableHeader;
 import java.awt.*;
+import java.util.List;
 
 public class ReportsPanel extends JPanel {
 
@@ -20,6 +21,8 @@ public class ReportsPanel extends JPanel {
 
     private DefaultTableModel defaultersModel, disconnectedModel, infraModel, revenueModel, contactsModel, institutionChargesModel;
     private JTable disconnectedTable;
+    private JLabel reportStatusLabel;
+    private SwingWorker<ReportData, Void> reportWorker;
 
     public ReportsPanel() {
         setLayout(new BorderLayout(0, 20)); 
@@ -35,6 +38,10 @@ public class ReportsPanel extends JPanel {
         title.setFont(new Font("Segoe UI", Font.BOLD, 22));
         title.setForeground(textDark);
         titlePanel.add(title, BorderLayout.WEST);
+
+        reportStatusLabel = new JLabel(" ");
+        reportStatusLabel.setForeground(textMuted);
+        titlePanel.add(reportStatusLabel, BorderLayout.CENTER);
 
         JButton refreshBtn = new JButton("Refresh Data");
         refreshBtn.setFont(new Font("Segoe UI", Font.BOLD, 14));
@@ -143,11 +150,27 @@ public class ReportsPanel extends JPanel {
         int confirm = JOptionPane.showConfirmDialog(this, "Permanently delete " + name + "?", "Confirm Wipe", JOptionPane.YES_NO_OPTION);
         
         if (confirm == JOptionPane.YES_OPTION) {
-            InstitutionDAO dao = new InstitutionDAO();
-            if (dao.deleteInstitution(name)) {
-                JOptionPane.showMessageDialog(this, name + " has been wiped from the system.");
-                loadReportData(); 
-            }
+            reportStatusLabel.setText("Deleting " + name + "…");
+            new SwingWorker<Boolean, Void>() {
+                @Override
+                protected Boolean doInBackground() {
+                    return new InstitutionDAO().deleteInstitution(name);
+                }
+
+                @Override
+                protected void done() {
+                    try {
+                        if (get()) {
+                            JOptionPane.showMessageDialog(ReportsPanel.this, name + " has been wiped from the system.");
+                            loadReportData();
+                        } else {
+                            reportStatusLabel.setText("Could not delete " + name);
+                        }
+                    } catch (Exception ex) {
+                        reportStatusLabel.setText("Delete failed: " + ex.getMessage());
+                    }
+                }
+            }.execute();
         }
     }
 
@@ -253,6 +276,9 @@ public class ReportsPanel extends JPanel {
     }
 
     public void loadReportData() {
+        // Report queries use the remote database, so keep them off Swing's event thread.
+        if (reportWorker != null && !reportWorker.isDone()) return;
+
         defaultersModel.setRowCount(0);
         disconnectedModel.setRowCount(0);
         infraModel.setRowCount(0);
@@ -260,30 +286,78 @@ public class ReportsPanel extends JPanel {
         contactsModel.setRowCount(0);
         institutionChargesModel.setRowCount(0);
         
-        InstitutionDAO dao = new InstitutionDAO();
-        
-        for (Object[] row : dao.getDefaultersReport()) {
+        reportStatusLabel.setText("Loading reports…");
+        reportWorker = new SwingWorker<>() {
+            @Override
+            protected ReportData doInBackground() {
+                InstitutionDAO dao = new InstitutionDAO();
+                return new ReportData(
+                    dao.getDefaultersReport(),
+                    dao.getDisconnectedReport(),
+                    dao.getInfrastructureReport(),
+                    dao.getCategoryRevenueReport(),
+                    dao.getContactsDirectory(),
+                    dao.getInstitutionChargesReport()
+                );
+            }
+
+            @Override
+            protected void done() {
+                try {
+                    populateReports(get());
+                    reportStatusLabel.setText("Reports updated");
+                } catch (Exception ex) {
+                    reportStatusLabel.setText("Could not load reports: " + ex.getMessage());
+                    System.err.println("Error loading reports: " + ex.getMessage());
+                }
+            }
+        };
+        reportWorker.execute();
+    }
+
+    private void populateReports(ReportData data) {
+        for (Object[] row : data.defaulters) {
             defaultersModel.addRow(new Object[]{row[0], row[1], row[2], "KSh " + row[3], "KSh " + row[4]});
         }
-        for (Object[] row : dao.getDisconnectedReport()) {
+        for (Object[] row : data.disconnected) {
             disconnectedModel.addRow(new Object[]{row[0], row[1], row[2], currency(row[3]), currency(row[4]), currency(row[5]), currency(row[6])});
         }
-        for (Object[] row : dao.getInfrastructureReport()) {
+        for (Object[] row : data.infrastructure) {
             infraModel.addRow(new Object[]{row[0], row[1], row[2], row[3], row[4], row[5], currency(row[6]), currency(row[7]), currency(row[8]), currency(row[9]), currency(row[10])});
         }
-        for (Object[] row : dao.getCategoryRevenueReport()) {
+        for (Object[] row : data.revenue) {
             revenueModel.addRow(new Object[]{row[0], currency(row[1]), currency(row[2]), currency(row[3]), currency(row[4])});
         }
-        for (Object[] row : dao.getContactsDirectory()) {
+        for (Object[] row : data.contacts) {
             Object[] displayRow = row.clone();
             displayRow[7] = row[7] == null || ((Number) row[7]).intValue() == 0 ? "Pending" : row[7] + " Mbps";
             displayRow[8] = row[8] == null ? "—" : currency(row[8]);
             contactsModel.addRow(displayRow);
         }
-        for (Object[] row : dao.getInstitutionChargesReport()) {
+        for (Object[] row : data.institutionCharges) {
             Object[] displayRow = row.clone();
             for (int index = 3; index < displayRow.length; index++) displayRow[index] = currency(displayRow[index]);
             institutionChargesModel.addRow(displayRow);
+        }
+    }
+
+    private static final class ReportData {
+        final List<Object[]> defaulters;
+        final List<Object[]> disconnected;
+        final List<Object[]> infrastructure;
+        final List<Object[]> revenue;
+        final List<Object[]> contacts;
+        final List<Object[]> institutionCharges;
+
+        ReportData(List<Object[]> defaulters, List<Object[]> disconnected,
+                   List<Object[]> infrastructure, List<Object[]> revenue,
+                   List<Object[]> contacts, List<Object[]> institutionCharges) {
+            this.defaulters = defaulters;
+            this.disconnected = disconnected;
+            this.infrastructure = infrastructure;
+            this.revenue = revenue;
+            this.contacts = contacts;
+            this.institutionCharges = institutionCharges;
         }
     }
 

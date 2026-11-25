@@ -39,15 +39,15 @@ New-Item -ItemType Directory -Path "app_input" | Out-Null
 
 Write-Host ">>> [2/7] Compiling Java source files..." -ForegroundColor Cyan
 $javaFiles = Get-ChildItem -Recurse -Filter "*.java" -Path "src" | Select-Object -ExpandProperty FullName
-& "C:\Program Files\Java\jdk-27.0.1.0.3\bin\javac.exe" -d "out" -cp "lib/*" $javaFiles
+& "C:\Program Files\Java\jdk-27.0.1.1\bin\javac.exe" -d "out" -cp "lib/*" $javaFiles
 
 Write-Host ">>> [3/7] Extracting dependencies (MySQL and FlatLaf) into jar_contents..." -ForegroundColor Cyan
 Set-Location "jar_contents"
-& "C:\Program Files\Java\jdk-27.0.1.0.3\bin\jar.exe" xf "$ProjectPath\lib\mysql-connector-j.jar"
+& "C:\Program Files\Java\jdk-27.0.1.1\bin\jar.exe" xf "$ProjectPath\lib\mysql-connector-j.jar"
 
 $flatLafJar = Get-ChildItem "$ProjectPath\lib" -Filter "flatlaf-*.jar" | Select-Object -First 1
 if ($flatLafJar) {
-    & "C:\Program Files\Java\jdk-27.0.1.0.3\bin\jar.exe" xf $flatLafJar.FullName
+    & "C:\Program Files\Java\jdk-27.0.1.1\bin\jar.exe" xf $flatLafJar.FullName
 } else {
     Write-Error "FlatLaf JAR not found in the lib folder!"
 }
@@ -62,7 +62,7 @@ if (Test-Path "src\com\azani\ui\icons") {
 }
 
 Write-Host ">>> [5/7] Creating the executable Fat JAR in app_input..." -ForegroundColor Cyan
-& "C:\Program Files\Java\jdk-27.0.1.0.3\bin\jar.exe" --create --file "app_input\AzaniBilling.jar" --main-class "com.azani.ui.MainDashboard" -C "jar_contents" .
+& "C:\Program Files\Java\jdk-27.0.1.1\bin\jar.exe" --create --file "app_input\AzaniBilling.jar" --main-class "com.azani.ui.MainDashboard" -C "jar_contents" .
 
 Write-Host ">>> [6/7] Configuring app metadata (Author: muddy)..." -ForegroundColor Cyan
 # This ensures muddy is credited as the creator in package properties
@@ -71,8 +71,8 @@ Write-Host ">>> [7/7] Compiling installer via jpackage with desktop shortcut & c
 $jpackageArgs = @(
     "--type", "exe",
     "--name", "AzaniBilling",
-    "--app-version", "1.1.0",
-    "--vendor", "muddy (Azani ISP Coder)",
+    "--app-version", "1.0.1",
+    "--vendor", "muddy",
     "--copyright", "Copyright © 2026 muddy",
     "--input", "app_input",
     "--dest", "build",
@@ -90,7 +90,12 @@ if (Test-Path "logo.ico") {
     Write-Host ">>> Warning: 'logo.ico' not found in root directory." -ForegroundColor Yellow
 }
 
-& "C:\Program Files\Java\jdk-27.0.1.0.3\bin\jpackage.exe" @jpackageArgs
+& "C:\Program Files\Java\jdk-27.0.1.1\bin\jpackage.exe" @jpackageArgs
+
+if ($LASTEXITCODE -ne 0) {
+    Write-Error "jpackage failed with exit code $LASTEXITCODE"
+    exit $LASTEXITCODE
+}
 
 Write-Host "==========================================" -ForegroundColor Green
 Write-Host " SUCCESS! Clean installer ready in 'build'." -ForegroundColor Green
