@@ -1,96 +1,49 @@
-<div align="center">
+# Azani ISP Management System
 
-# 🌐 Azani ISP Management System
+Azani ISP is a Java Swing desktop application for managing internet services provided to schools and other learning institutions. It stores institution, subscription, infrastructure, and payment records in MySQL.
 
-### Internet services and infrastructure management for learning institutions
+## Features
 
-![Java](https://img.shields.io/badge/Java-17%2B-f89820?style=for-the-badge&logo=openjdk&logoColor=white)
-![Swing](https://img.shields.io/badge/UI-Java%20Swing-6f42c1?style=for-the-badge)
-![MySQL](https://img.shields.io/badge/Database-MySQL-00758f?style=for-the-badge&logo=mysql&logoColor=white)
-![Platform](https://img.shields.io/badge/Platform-Windows-0078d4?style=for-the-badge&logo=windows&logoColor=white)
+- Register institutions, contacts, service tiers, and infrastructure requirements.
+- Calculate registration, monthly subscription, installation, PC, and LAN charges.
+- Search for institutions, review balances, record full payments, and upgrade active subscriptions.
+- Apply overdue fines and disconnections using the billing rules in the application.
+- Review dashboard summaries, including monthly revenue history and institution status charts.
+- View reports for defaulters, disconnected institutions, infrastructure, category charges, registered institutions, and institution services.
 
-</div>
+## Requirements
 
----
+- JDK 17 or later.
+- MySQL 8 or a compatible server.
+- MySQL Connector/J and FlatLaf JAR files in `lib/`.
+- Windows is required for `build.ps1` and the optional Windows installer.
 
-## 📥 Download the application
+Check Java availability:
 
-<div align="center">
+```powershell
+java -version
+javac -version
+```
 
-[![Get Azani ISP](https://img.shields.io/badge/⬇%20Download-Azani%20ISP%20for%20Windows-22a06b?style=for-the-badge&logo=github&logoColor=white)](https://github.com/muddy65/Azani_Inet/releases/download/v1.2/AzaniBilling-1.1.0.exe)
+## Database setup
 
-**Replace `YOUR_GITHUB_USERNAME/YOUR_REPOSITORY` in the button link with your GitHub account and repository.**
-
-The button will open the **latest release**. Add your Windows installer to that release so visitors can download it.
-
-</div>
-
----
-
-## ✨ About the project
-
-Azani ISP is a Java desktop application for managing internet subscriptions and infrastructure supplied to primary, junior, and senior schools, and colleges. It uses **Java Swing** for the interface and **MySQL** for institution, subscription, infrastructure, and payment records.
-
-## 🚀 What it can do
-
-- 🏫 Register institutions and contact people, including service tier and connectivity readiness.
-- 🖥️ Record PC requirements, LAN node requirements, and associated costs.
-- 🧾 Calculate registration, first-month, installation, PC, and LAN charges.
-- 💳 Search for an institution, preview its monthly or overdue balance, and record full payments.
-- ⏰ Apply a **15% overdue fine** after the billing month ends; disconnect unpaid accounts on the **10th of the following month**.
-- 🔌 Apply a **KSh 1,000 reconnection fee** to disconnected accounts.
-- ✅ Restore service after the complete outstanding balance is paid.
-- ⚡ Apply a **10% discount** when an active institution upgrades to a higher bandwidth tier.
-- 📊 View dashboard, defaulter, disconnection, infrastructure, category charge, registered institution, and institution service reports.
-
-## 💰 Fees in the project specification
-
-| Service | Price |
-|---|---:|
-| Registration | KSh 8,500 |
-| Installation for a ready institution | KSh 10,000 |
-| Each PC supplied by Azani | KSh 40,000 |
-| 4 Mbps per month | KSh 1,200 |
-| 10 Mbps per month | KSh 2,000 |
-| 20 Mbps per month | KSh 3,500 |
-| 25 Mbps per month | KSh 4,000 |
-| 50 Mbps per month | KSh 7,000 |
-| LAN nodes 2–10 | KSh 10,000 |
-| LAN nodes 11–20 | KSh 20,000 |
-| LAN nodes 21–40 | KSh 30,000 |
-| LAN nodes 41–100 | KSh 40,000 |
-| Overdue fine | 15% of the monthly charge |
-| Reconnection after disconnection | KSh 1,000 |
-| Bandwidth upgrade discount | 10% of the new tier's monthly price |
-
-## 🧰 Requirements
-
-- Windows for the PowerShell build script and optional Windows installer.
-- JDK 17 or later. The build script locates Java tools through `JAVA_HOME` or `PATH`.
-- MySQL 8.x or a compatible MySQL server.
-- The dependency JARs supplied in `lib/` (`mysql-connector-j` and FlatLaf).
-
-## 🗄️ Database setup
-
-For a new database, run the setup script using a MySQL account allowed to create databases and tables:
+For a new database, run the schema script from the project root with a MySQL account allowed to create databases and tables:
 
 ```powershell
 Get-Content -Raw .\sql\shema.sql | mysql --user=root --password
 ```
 
-The script creates `azani_isp` and its tables without dropping existing databases or records.
-
-For an existing Azani database, back it up, then apply the additive migration before starting the updated application:
+For an existing database created by an earlier version, back it up and apply the additive migration:
 
 ```powershell
 Get-Content -Raw .\sql\migrate_existing.sql | mysql --user=root --password
 ```
 
-The migration preserves existing records and adds billing-period and infrastructure storage. Historical PC and LAN counts cannot be recovered from old combined hardware payments; those amounts appear under **Legacy Hardware** in reports.
+The schema filename is `shema.sql` (the existing project spelling). The setup script does not drop tables or records. The migration adds billing period and infrastructure fields; it cannot recover historical PC and LAN counts from combined legacy charges.
 
-## 🔐 Database connection settings
+## Database credentials
 
-Copy `.env.example` to `.env` and set your connection details, or define the same variables in your operating system environment:
+Copy `.env.example` to `.env` and set the connection values for your MySQL server:
 
 ```text
 DB_URL=jdbc:mysql://localhost:3306/azani_isp
@@ -98,69 +51,40 @@ DB_USER=your_mysql_user
 DB_PASSWORD=your_mysql_password
 ```
 
-Environment variables take precedence over `.env`. Keep `.env` private and do not put production credentials in source code. For a hosted MySQL server, use its JDBC URL and required TLS options in `DB_URL`.
+Environment variables override values from `.env`. The URL defaults to the local database shown above when `DB_URL` is omitted. `DB_USER` and `DB_PASSWORD` are required. Keep `.env` private; it is excluded by `.gitignore`.
 
-## ▶️ Build and run
+## Compile and run
 
-From the project root, compile the application and create a runnable JAR with its dependencies:
-
-```powershell
-powershell -ExecutionPolicy Bypass -File build.ps1
-```
-
-The script prints the generated JAR path under `build\release\app-input-*`. Run it after configuring the database:
+From the project root:
 
 ```powershell
-java -jar "build\release\app-input-<build-id>\AzaniBilling.jar"
+New-Item -ItemType Directory -Force .\out | Out-Null
+$javaFiles = Get-ChildItem .\src -Recurse -Filter *.java | ForEach-Object { $_.FullName }
+javac -cp "lib/*" -d .\out $javaFiles
+java -cp "out;lib/*;src" com.azani.ui.MainDashboard
 ```
 
-To also create a Windows installer:
+MySQL must be reachable and the schema must be installed before using database-backed screens. When launching from a packaged application, set `DB_URL`, `DB_USER`, and `DB_PASSWORD` as environment variables, or make the private `.env` file available from the application's working directory.
 
-```powershell
-powershell -ExecutionPolicy Bypass -File build.ps1 -Package
-```
+## Build script
 
-Installer output is written to a uniquely named directory under `build`. The script compiles in a temporary directory and leaves checked-in dependencies and resources untouched.
+The checked-in `build.ps1` uses a machine-specific JDK path, checks for and uninstalls an existing application, deletes several build directories, and creates a Windows installer. Review its paths and cleanup behavior before running it. For a simple compile and run, use the commands above.
 
-## 🧭 Main navigation and reports
+## Main source files
 
-- **Dashboard:** active institution count, current monthly revenue, lifetime collected revenue, overdue and disconnected counts, and active clients.
-- **Registration:** institution/contact details, category, bandwidth, readiness, PC count, and LAN node count. Recalculate the bill after changing any registration details.
-- **Payments & Billing:** review monthly, overdue, and reconnection charges. Only the complete balance is accepted. Active clients can use the upgrade calculator to select a higher tier.
-- **Reports:**
-  - Defaulters and their monthly charge and fine.
-  - Disconnected clients and their complete balance.
-  - Institution readiness, PC/LAN counts, item costs, installation charge, and total infrastructure cost.
-  - Category totals for monthly charges, overdue fines, reconnection fees, and total due.
-  - Registered institutions with contact and subscription details.
-  - Per-institution service amounts, payments received, and current charges.
+| Path | Responsibility |
+|---|---|
+| `src/com/azani/ui/MainDashboard.java` | Main window and navigation. |
+| `src/com/azani/ui/Panels/HomePanel.java` | Dashboard summaries, charts, and recent institutions. |
+| `src/com/azani/ui/Panels/RegisterPanel.java` | Institution registration form. |
+| `src/com/azani/ui/Panels/BillingPanel.java` | Billing search, payment, and bandwidth upgrade interface. |
+| `src/com/azani/ui/Panels/ReportsPanel.java` | Report tables, category charges chart, and disconnected-client deletion. |
+| `src/com/azani/dao/DatabaseHelper.java` | JDBC connection configuration. |
+| `src/com/azani/dao/InstitutionDAO.java` | Institution persistence, dashboard/report queries, and billing status updates. |
+| `src/com/azani/dao/PaymentDAO.java` | Payment and bandwidth upgrade transactions. |
+| `src/com/azani/service/BillingManager.java` | Fee rules and monetary calculations. |
+| `src/com/azani/service/ValidationService.java` | Form input validation. |
+| `sql/shema.sql` | New database schema. |
+| `sql/migrate_existing.sql` | Migration for an existing database. |
 
-## 🗂️ Project layout
-
-```text
-src/com/azani/dao/        Database access and billing/report queries
-src/com/azani/model/     Institution, subscription, payment, infrastructure data
-src/com/azani/service/   Fee calculations and input validation
-src/com/azani/ui/        Swing dashboard and panels
-sql/shema.sql            Safe initial database setup
-sql/migrate_existing.sql Additive update for existing databases
-lib/                     MySQL Connector/J and FlatLaf dependencies
-build.ps1                Compile, runnable JAR, optional Windows installer
-error.md                 Static diagnosis and requirements comparison
-final.md                 Implemented fixes and verification summary
-```
-
-## 🛠️ Troubleshooting
-
-- **Database connection error:** check that MySQL is running, the schema or migration has been applied, and `DB_URL`, `DB_USER`, and `DB_PASSWORD` are correct.
-- **Build cannot find Java:** install a JDK and set `JAVA_HOME` or add its `bin` directory to `PATH`.
-- **Registration reports a duplicate:** institution names and contact emails must be unique.
-- **Payment is rejected:** reselect the institution to refresh its preview, then process the complete current balance. Partial and extra payments are rejected.
-
----
-
-<div align="center">
-
-**Built with ☕ Java, 🐬 MySQL, and a focus on reliable ISP operations.**
-
-</div>
+See [documentation.md](documentation.md) for billing rules, screen details, and troubleshooting.

@@ -8,7 +8,7 @@ Set-Location $ProjectPath
 
 Write-Host ">>> [0/7] Purging any existing AzaniBilling installations..." -ForegroundColor Yellow
 # Automatically finds and uninstalls any previous version by Product Name to prevent error 1638
-$installedApp = Get-WmiObject -Class Win32_Product | Where-Object { $_.Name -eq "AzaniBilling" }
+$installedApp = Get-WmiObject -Class Win32_Product | Where-Object { $_.Name -eq "Azani" }
 if ($installedApp) {
     Write-Host "Found existing version. Uninstalling silently..." -ForegroundColor Cyan
     $installedApp.Uninstall() | Out-Null
@@ -70,10 +70,10 @@ Write-Host ">>> [6/7] Configuring app metadata (Author: muddy)..." -ForegroundCo
 Write-Host ">>> [7/7] Compiling installer via jpackage with desktop shortcut & custom icon..." -ForegroundColor Cyan
 $jpackageArgs = @(
     "--type", "exe",
-    "--name", "AzaniBilling",
-    "--app-version", "1.0.1",
+    "--name", "Azani Wifi System",
+    "--app-version", "1.0.3",
     "--vendor", "muddy",
-    "--copyright", "Copyright © 2026 muddy",
+    "--copyright", "Copyright Â© 2026 muddy",
     "--input", "app_input",
     "--dest", "build",
     "--main-jar", "AzaniBilling.jar",

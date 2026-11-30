@@ -9,7 +9,7 @@ import java.awt.event.ItemEvent;
 
 public class RegisterPanel extends JPanel {
     
-    // --- MODERN WEB PALETTE ---
+    // Shared colors for the registration form.
     private final Color bgApp = new Color(248, 250, 252);         // Slate 50
     private final Color cardSurface = Color.WHITE;                // Clean White
     private final Color textDark = new Color(15, 23, 42);         // Slate 900
@@ -25,7 +25,7 @@ public class RegisterPanel extends JPanel {
     private JCheckBox requirements;
     private JLabel errorLabel;
     private JTextArea billDisplay;
-    private JPanel hardwarePanel; // Elevated to toggle visibility
+    private JPanel hardwarePanel; // Hidden when the institution already meets infrastructure requirements.
     
     // Variables to hold calculated costs
     private double currentInstallFee = 0.0;

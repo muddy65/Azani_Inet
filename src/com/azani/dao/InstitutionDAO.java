@@ -11,9 +11,7 @@ import java.util.ArrayList;
 
 public class InstitutionDAO {
 
-    // ==========================================
-    // 1. VALIDATION METHODS
-    // ==========================================
+    // Registration validation queries.
 
     /**
      * Checks if an institution name is already registered to prevent duplicates.
@@ -51,12 +49,10 @@ public class InstitutionDAO {
         return false;
     }
 
-    // ==========================================
-    // 2. CORE REGISTRATION & DELETION
-    // ==========================================
+    // Institution registration and deletion.
 
     /**
-     * Saves a new institution into the database and calculates the accurate monthly cost.
+     * Saves an institution and its subscription, infrastructure, and initial charges atomically.
      */
     public boolean registerInstitution(String name, String category, String contactName, String phone, String email,
                                        int bandwidth, boolean infrastructureReady, int pcCount, int lanNodes) {
@@ -83,6 +79,7 @@ public class InstitutionDAO {
                 "VALUES(?, ?, ?, CURRENT_DATE, IF(?, STR_TO_DATE(DATE_FORMAT(CURRENT_DATE, '%Y-%m-01'), '%Y-%m-%d'), NULL))";
 
         try (Connection conn = DatabaseHelper.getConnection()) {
+            // Save the institution and its related records as one unit.
             conn.setAutoCommit(false);
             try (PreparedStatement institutionStmt = conn.prepareStatement(insertInst, java.sql.Statement.RETURN_GENERATED_KEYS)) {
                 institutionStmt.setString(1, name.trim());
@@ -164,9 +161,7 @@ public class InstitutionDAO {
         }
     }
 
-    // ==========================================
-    // 3. SEARCH & DATA RETRIEVAL 
-    // ==========================================
+    // Institution search and dashboard retrieval.
 
     /**
      * Searches for a client by partial name and returns their full details.
@@ -198,16 +193,14 @@ public class InstitutionDAO {
         return null;
     }
 
-    /**
-     * Fetches all ACTIVE institutions and their bandwidth for the dashboard table.
-     */
+    /** Returns the eight most recently registered active institutions for the dashboard. */
     public List<Object[]> getRecentRegistrations() {
         List<Object[]> rows = new ArrayList<>();
         String sql = "SELECT i.institution_id, i.name, i.category, s.bandwidth_mbps, s.connection_status " +
                      "FROM institutions i " +
                      "LEFT JOIN subscriptions s ON i.institution_id = s.institution_id " +
                      "WHERE s.connection_status = 'ACTIVE' " +
-                     "ORDER BY i.name";
+                     "ORDER BY i.institution_id DESC LIMIT 8";
         try (Connection conn = DatabaseHelper.getConnection();
              PreparedStatement pstmt = conn.prepareStatement(sql);
              ResultSet rs = pstmt.executeQuery()) {
@@ -222,9 +215,7 @@ public class InstitutionDAO {
         return rows;
     }
 
-    // ==========================================
-    // 4. DASHBOARD MATH & STATISTICS
-    // ==========================================
+    // Dashboard totals and chart data.
 
     /**
      * Calculates the total lifetime revenue from all payments ever made.
@@ -267,6 +258,23 @@ public class InstitutionDAO {
         return 0.0;
     }
 
+    /** Returns payment revenue grouped by month for the latest six months. */
+    public List<Object[]> getMonthlyRevenueHistory() {
+        List<Object[]> rows = new ArrayList<>();
+        String sql = "SELECT DATE_FORMAT(payment_date, '%b %y') AS month_label, SUM(amount) AS revenue " +
+                     "FROM payments WHERE payment_date >= DATE_FORMAT(DATE_SUB(CURDATE(), INTERVAL 5 MONTH), '%Y-%m-01') " +
+                     "GROUP BY YEAR(payment_date), MONTH(payment_date), DATE_FORMAT(payment_date, '%b %y') " +
+                     "ORDER BY YEAR(payment_date), MONTH(payment_date)";
+        try (Connection conn = DatabaseHelper.getConnection();
+             PreparedStatement pstmt = conn.prepareStatement(sql);
+             ResultSet rs = pstmt.executeQuery()) {
+            while (rs.next()) rows.add(new Object[]{rs.getString("month_label"), rs.getDouble("revenue")});
+        } catch (SQLException e) {
+            e.printStackTrace();
+        }
+        return rows;
+    }
+
     public int getStatusCount(String status) {
         String sql = "SELECT COUNT(*) AS total FROM subscriptions WHERE connection_status = ?";
         try (Connection conn = DatabaseHelper.getConnection();
@@ -281,9 +289,7 @@ public class InstitutionDAO {
         return 0;
     }
 
-    // ==========================================
-    // 5. STATUS AUTOMATION & MANAGEMENT
-    // ==========================================
+    // Subscription status transitions.
 
     /**
      * Use this method to change a client to 'OVERDUE' or 'DISCONNECTED'.
@@ -301,12 +307,9 @@ public class InstitutionDAO {
         }
     }
 
-    /**
-     * Executes the strict end-of-month and 10th-day disconnection rules.
-     * Replaces the generic 30-day auto-disconnect to comply with project specifications.
-     */
+    /** Applies overdue fines and disconnects accounts according to their billing period. */
     public void runAutomatedBillingEngine() {
-        // Rule 1: Apply 15% fine and set to OVERDUE if the bill isn't paid by the end of the current month.
+        // Move unpaid active accounts to overdue after their grace month and apply the fine once.
         String applyFinesSql = "UPDATE subscriptions " +
                 "SET connection_status = 'OVERDUE', fine_amount = ROUND(monthly_cost * ?, 2), " +
                 "overdue_since = DATE_ADD(LAST_DAY(DATE_ADD(billing_period, INTERVAL 1 MONTH)), INTERVAL 1 DAY), reconnection_fee = 0.00 " +
@@ -336,9 +339,7 @@ public class InstitutionDAO {
             System.err.println("Automated billing update failed: " + e.getMessage());
         }
     }
-// ==========================================
-    // 6. REPORTS GENERATION (Memory-Safe Lists)
-    // ==========================================
+    // Report queries.
 
     public List<Object[]> getDefaultersReport() {
         List<Object[]> list = new ArrayList<>();

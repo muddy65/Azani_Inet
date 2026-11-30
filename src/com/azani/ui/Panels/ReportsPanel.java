@@ -10,7 +10,7 @@ import java.util.List;
 
 public class ReportsPanel extends JPanel {
 
-    // --- MODERN WEB PALETTE ---
+    // Shared colors for report panels and charts.
     private final Color bgApp = new Color(248, 250, 252);         // Slate 50
     private final Color cardSurface = Color.WHITE;                // Clean White
     private final Color textDark = new Color(15, 23, 42);         // Slate 900
@@ -23,6 +23,7 @@ public class ReportsPanel extends JPanel {
     private JTable disconnectedTable;
     private JLabel reportStatusLabel;
     private SwingWorker<ReportData, Void> reportWorker;
+    private CategoryChargesChart categoryChargesChart;
 
     public ReportsPanel() {
         setLayout(new BorderLayout(0, 20)); 
@@ -115,7 +116,17 @@ public class ReportsPanel extends JPanel {
         cardsPanel.add(createTablePanel(infraModel, null), "INFRA");
 
         revenueModel = new DefaultTableModel(new String[]{"Category", "Monthly Charges", "Overdue Fines", "Reconnection Fees", "Total Due"}, 0);
-        cardsPanel.add(createTablePanel(revenueModel, null), "REVENUE");
+        categoryChargesChart = new CategoryChargesChart();
+        JPanel revenuePage = new JPanel(new BorderLayout(0, 8));
+        revenuePage.setBackground(cardSurface);
+        JSplitPane revenueSplit = new JSplitPane(JSplitPane.VERTICAL_SPLIT,
+            categoryChargesChart, createTablePanel(revenueModel, null));
+        revenueSplit.setResizeWeight(0.45);
+        revenueSplit.setDividerSize(6);
+        revenueSplit.setBorder(null);
+        revenueSplit.setContinuousLayout(true);
+        revenuePage.add(revenueSplit, BorderLayout.CENTER);
+        cardsPanel.add(revenuePage, "REVENUE");
 
         contactsModel = new DefaultTableModel(new String[]{"ID", "Institution", "Category", "Contact Person", "Phone", "Email", "Registered", "Bandwidth", "Monthly Cost", "Status"}, 0);
         cardsPanel.add(createTablePanel(contactsModel, null), "CONTACTS");
@@ -328,6 +339,7 @@ public class ReportsPanel extends JPanel {
         for (Object[] row : data.revenue) {
             revenueModel.addRow(new Object[]{row[0], currency(row[1]), currency(row[2]), currency(row[3]), currency(row[4])});
         }
+        categoryChargesChart.setData(data.revenue);
         for (Object[] row : data.contacts) {
             Object[] displayRow = row.clone();
             displayRow[7] = row[7] == null || ((Number) row[7]).intValue() == 0 ? "Pending" : row[7] + " Mbps";
@@ -358,6 +370,100 @@ public class ReportsPanel extends JPanel {
             this.revenue = revenue;
             this.contacts = contacts;
             this.institutionCharges = institutionCharges;
+        }
+    }
+
+    /** Swing-only grouped bar chart for category monthly charges, fines, and reconnection fees. */
+    private final class CategoryChargesChart extends JPanel {
+        private final Color[] seriesColors = {
+            primaryAccent, new Color(245, 158, 11), new Color(139, 92, 246)
+        };
+        private final String[] seriesNames = {"Monthly", "Overdue fines", "Reconnection"};
+        private List<Object[]> rows = List.of();
+
+        CategoryChargesChart() {
+            setBackground(cardSurface);
+            setPreferredSize(new Dimension(500, 230));
+            setMinimumSize(new Dimension(300, 150));
+        }
+
+        void setData(List<Object[]> rows) {
+            this.rows = rows;
+            repaint();
+        }
+
+        @Override
+        protected void paintComponent(Graphics graphics) {
+            super.paintComponent(graphics);
+            Graphics2D g = (Graphics2D) graphics.create();
+            g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+            g.setFont(new Font("Segoe UI", Font.PLAIN, 11));
+
+            int legendX = 16;
+            for (int i = 0; i < seriesNames.length; i++) {
+                g.setColor(seriesColors[i]);
+                g.fillRoundRect(legendX, 10, 12, 12, 3, 3);
+                g.setColor(textMuted);
+                g.drawString(seriesNames[i], legendX + 17, 20);
+                legendX += 105;
+            }
+
+            if (rows.isEmpty()) {
+                g.setColor(textMuted);
+                g.drawString("No category charge data available", 16, 52);
+                g.dispose();
+                return;
+            }
+
+            int left = 58, right = 16, top = 38, bottom = 32;
+            int width = getWidth() - left - right;
+            int height = getHeight() - top - bottom;
+            if (width <= 0 || height <= 0) { g.dispose(); return; }
+
+            double max = 0;
+            for (Object[] row : rows) {
+                for (int i = 1; i <= 3; i++) {
+                    max = Math.max(max, ((Number) row[i]).doubleValue());
+                }
+            }
+            if (max <= 0) max = 1;
+
+            for (int tick = 0; tick <= 4; tick++) {
+                int y = top + height - tick * height / 4;
+                g.setColor(borderLight);
+                g.drawLine(left, y, left + width, y);
+                g.setColor(textMuted);
+                g.drawString(compactAmount(max * tick / 4), 4, y + 4);
+            }
+
+            int slot = width / rows.size();
+            int groupWidth = Math.min(72, Math.max(18, slot - 12));
+            int barWidth = Math.max(3, groupWidth / 3 - 2);
+            for (int category = 0; category < rows.size(); category++) {
+                Object[] row = rows.get(category);
+                int groupX = left + category * slot + (slot - groupWidth) / 2;
+                for (int series = 0; series < 3; series++) {
+                    double value = ((Number) row[series + 1]).doubleValue();
+                    int barHeight = (int) Math.round(height * value / max);
+                    int x = groupX + series * (barWidth + 2);
+                    int y = top + height - barHeight;
+                    g.setColor(seriesColors[series]);
+                    g.fillRoundRect(x, y, barWidth, barHeight, 4, 4);
+                }
+                g.setColor(textMuted);
+                String label = String.valueOf(row[0]);
+                if (label.length() > 12) label = label.substring(0, 11) + "…";
+                FontMetrics metrics = g.getFontMetrics();
+                g.drawString(label, left + category * slot + (slot - metrics.stringWidth(label)) / 2,
+                    top + height + 19);
+            }
+            g.dispose();
+        }
+
+        private String compactAmount(double amount) {
+            if (amount >= 1_000_000) return String.format("%.1fM", amount / 1_000_000);
+            if (amount >= 1_000) return String.format("%.0fK", amount / 1_000);
+            return String.format("%.0f", amount);
         }
     }
 

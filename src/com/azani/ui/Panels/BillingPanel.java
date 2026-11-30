@@ -13,7 +13,7 @@ import java.awt.event.MouseEvent;
 
 public class BillingPanel extends JPanel {
     
-    // --- GLOBAL UI COMPONENTS ---
+    // Components read or updated by billing actions.
     private JLabel suggestionLabel;
     private JTextField searchArea;
     private JTextField amountPaid;
@@ -22,7 +22,7 @@ public class BillingPanel extends JPanel {
     private JComboBox<String> bandwidthCombo;
     private JLabel discountDisplay;
     
-    // Track the current selected client's billing state
+    // State returned for the selected institution and the pending upgrade.
     private String currentPaymentType = "Monthly Bill";
     private int currentSelectedBandwidth = 0;
     private double currentDiscountedCost = 0.0;
@@ -31,12 +31,11 @@ public class BillingPanel extends JPanel {
     public BillingPanel() {
         setLayout(new BorderLayout());
         
-        // --- MODERN WEB PALETTE (Tailwind CSS Inspired) ---
+        // Colors used by the billing screen.
         Color bgApp = new Color(248, 250, 252);         // Slate 50
         Color cardSurface = Color.WHITE;                // Clean White
         Color primaryAccent = new Color(14, 165, 233);  // Sky Blue 500
-        //Color successGreen = new Color(16, 185, 129);   // Emerald 500
-        Color upgradeCard = new Color(15, 118, 110);    // Teal 700
+        Color upgradeCard = new Color(15, 118, 100);    // Teal 700
         Color textDark = new Color(15, 23, 42);         // Slate 900
         Color textMuted = new Color(100, 116, 139);     // Slate 500
 
@@ -74,7 +73,7 @@ public class BillingPanel extends JPanel {
         searchLbl.setAlignmentX(Component.LEFT_ALIGNMENT);
         
         searchArea = new JTextField();
-        styleTextField(searchArea); // Apply modern padding
+        styleTextField(searchArea);
         searchArea.setAlignmentX(Component.LEFT_ALIGNMENT);
         searchArea.setPreferredSize(new Dimension(0, 45)); 
         searchArea.setMaximumSize(new Dimension(Integer.MAX_VALUE, 45));
@@ -84,7 +83,7 @@ public class BillingPanel extends JPanel {
         suggestionLabel.setForeground(primaryAccent);
         suggestionLabel.setCursor(new Cursor(Cursor.HAND_CURSOR));
         
-        // BILL PREVIEW: Detailed breakdown text area
+        // Show the selected account's current balance breakdown.
         billPreview = new JTextArea(6, 30);
         billPreview.setEditable(false);
         billPreview.setBackground(bgApp);
@@ -106,8 +105,8 @@ public class BillingPanel extends JPanel {
         
         amountPaid = new JTextField("0.00");
         amountPaid.setEditable(false); 
-        styleTextField(amountPaid); // Apply modern padding
-        amountPaid.setBackground(new Color(241, 245, 249)); // Locked visual cue
+        styleTextField(amountPaid);
+        amountPaid.setBackground(new Color(241, 245, 249)); // The amount is calculated from the database balance.
         amountPaid.setFont(new Font("Segoe UI", Font.BOLD, 16));
         amountPaid.setAlignmentX(Component.LEFT_ALIGNMENT);
         amountPaid.setPreferredSize(new Dimension(0, 45)); 
@@ -237,7 +236,7 @@ public class BillingPanel extends JPanel {
                         suggestionLabel.setText("Click to select: " + result[1]);
                         suggestionLabel.putClientProperty("inst_id", result[0]); 
                         suggestionLabel.putClientProperty("inst_name", result[1]); 
-                        // STORE CURRENT BANDWIDTH FOR DOWNGRADE PREVENTION
+                        // Retain the selected tier so the upgrade check can reject downgrades.
                         suggestionLabel.putClientProperty("current_bw", result[2]); 
                     } else {
                         suggestionLabel.setText("No matches found..");
@@ -344,7 +343,7 @@ public class BillingPanel extends JPanel {
             }
         });
 
-        // APPLY UPGRADE WITH DOWNGRADE PREVENTION
+        // The selected tier must be higher than the institution's current tier.
         upgradeBtn.addActionListener(e -> {
             String instIdStr = (String) suggestionLabel.getClientProperty("inst_id");
             String currentBwStr = (String) suggestionLabel.getClientProperty("current_bw");
@@ -365,7 +364,7 @@ public class BillingPanel extends JPanel {
                 return;
             }
 
-            // ANTI-DOWNGRADE SECURITY LOGIC
+            // The DAO repeats this check while holding the subscription row lock.
             int currentBw = Integer.parseInt(currentBwStr);
             if (currentSelectedBandwidth <= currentBw) {
                 JOptionPane.showMessageDialog(this, "Invalid Selection: You can only UPGRADE to a higher tier.\nThis client's current tier is " + currentBw + " MBPS.", "Downgrade Prohibited", JOptionPane.ERROR_MESSAGE);
@@ -388,7 +387,7 @@ public class BillingPanel extends JPanel {
         });
     }
 
-    // --- HELPER METHODS FOR MODERN UI ---
+    // Text field and button styling.
     
     private void styleTextField(JTextField field) {
         field.setBackground(new Color(248, 250, 252));
