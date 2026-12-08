@@ -15,6 +15,7 @@ import java.awt.geom.Arc2D;
 import java.awt.geom.Ellipse2D;
 
 
+/** Builds the dashboard cards, charts, recent-account list, and data refresh. */
 public class HomePanel extends JPanel {
     
     // Dashboard colors.
@@ -41,6 +42,7 @@ public class HomePanel extends JPanel {
     private SwingWorker<DashboardData, Void> dashboardWorker;
     private boolean dashboardRefreshPending;
 
+    // Stores the constructor inputs in this new HomePanel object.
     public HomePanel() {
         setLayout(new BorderLayout());
         setBackground(bgApp);
@@ -139,6 +141,7 @@ public class HomePanel extends JPanel {
         
         tableModel = new DefaultTableModel(columnNames, 0) {
             @Override 
+            // Returns false so dashboard table cells cannot be edited by the user.
             public boolean isCellEditable(int row, int column) {
                 return false; 
             }
@@ -162,6 +165,7 @@ public class HomePanel extends JPanel {
         // Dynamically changes text color based on connection status
         recentTable.getColumnModel().getColumn(4).setCellRenderer(new DefaultTableCellRenderer() {
             @Override
+            // Creates the visual component Swing uses to display one table cell.
             public Component getTableCellRendererComponent(JTable table, Object value, boolean isSelected, boolean hasFocus, int row, int column) {
                 Component c = super.getTableCellRendererComponent(table, value, isSelected, hasFocus, row, column);
                 String status = (String) value;
@@ -203,12 +207,14 @@ public class HomePanel extends JPanel {
         
         this.addComponentListener(new ComponentAdapter() {
             @Override
+            // Refreshes dashboard data when the dashboard becomes visible.
             public void componentShown(ComponentEvent e) {
                 loadRealData();
             }
         });
     }
 
+    // Builds one dashboard card with a title, value, icon, and accent color.
     private JPanel createSummaryCard(String title, JLabel valueLabel, String iconPath, Color accentColor) {
         JPanel card = new JPanel(new BorderLayout());
         card.setBackground(cardSurface);
@@ -247,6 +253,7 @@ public class HomePanel extends JPanel {
         return card;
     }
 
+    // Places a chart in a titled dashboard card and returns the panel.
     private JPanel createChartCard(String title, JPanel chart) {
         JPanel card = new JPanel(new BorderLayout(0, 6));
         card.setBackground(cardSurface);
@@ -262,6 +269,7 @@ public class HomePanel extends JPanel {
         card.add(chart, BorderLayout.CENTER);
         return card;
     }
+    // Loads dashboard values in the background and updates the screen when the query finishes.
     public void loadRealData() {
         if (dashboardWorker != null && !dashboardWorker.isDone()) {
             dashboardRefreshPending = true;
@@ -277,6 +285,7 @@ public class HomePanel extends JPanel {
 
         SwingWorker<DashboardData, Void> worker = new SwingWorker<>() {
             @Override
+            // Runs slow database work away from Swing UI thread.
             protected DashboardData doInBackground() throws Exception {
                 // Keep JDBC work off the event dispatch thread.
                 InstitutionDAO dao = new InstitutionDAO();
@@ -295,6 +304,7 @@ public class HomePanel extends JPanel {
             }
 
             @Override
+            // Reads the finished background result and updates Swing components on the UI thread.
             protected void done() {
                 try {
                     DashboardData data = get();
@@ -337,6 +347,7 @@ public class HomePanel extends JPanel {
         Vector<Object[]> rows;
         List<Object[]> revenueHistory;
 
+        // Performs the DashboardData task using the supplied values.
         public DashboardData(int activeCount, double revenue, int defaulters, int disconnected, double lifetimeRev, Vector<Object[]> rows, List<Object[]> revenueHistory) {
             this.activeCount = activeCount;
             this.revenue = revenue;
@@ -447,6 +458,7 @@ public class HomePanel extends JPanel {
         }
     }
 
+    // Draws a message in the chart area when there is no data to display.
     private void drawEmptyMessage(Graphics2D g, String message) {
         g.setColor(textMuted);
         g.setFont(new Font("Segoe UI", Font.PLAIN, 12));

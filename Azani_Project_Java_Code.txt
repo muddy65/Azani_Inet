@@ -1,0 +1,3210 @@
+AZANI ISP MANAGEMENT SYSTEM — JAVA SOURCE WITH EXPLANATORY COMMENTS
+
+This file contains the 14 project Java source files from src/com/azani/.
+Comments directly in the Java sources explain what each class, method, and key action does.
+The original program logic is unchanged.
+
+==========================================================================================
+PROJECT FILE MAP — HOW THE FILES CONNECT
+==========================================================================================
+
+APPLICATION START AND SCREEN NAVIGATION
+  MainDashboard.java
+    Starts the desktop application and switches between HomePanel.java,
+    RegisterPanel.java, BillingPanel.java, and ReportsPanel.java.
+
+USER INTERFACE PANELS → DATA ACCESS OBJECTS (DAOs)
+  HomePanel.java
+    Loads dashboard totals, recent registrations, charts, and account statuses
+    through InstitutionDAO.java. SwingWorker keeps slow database work off the UI thread.
+  RegisterPanel.java
+    Checks input with ValidationService.java, calculates charges with BillingManager.java,
+    then saves the new institution through InstitutionDAO.java.
+  BillingPanel.java
+    Searches for account details and asks PaymentDAO.java to process payments or upgrades.
+    BillingManager.java supplies shared fee calculations.
+  ReportsPanel.java
+    Requests report rows from InstitutionDAO.java, displays them in Swing tables,
+    draws the category charges chart, and can request permanent deletion.
+
+BUSINESS RULES AND DATABASE WORK
+  BillingManager.java      Shared pricing and fee calculations.
+  ValidationService.java   Shared checks for phone, email, numbers, and LAN counts.
+  InstitutionDAO.java      Institution records, dashboard/report queries, billing status updates.
+  PaymentDAO.java          Billing lookups, payment transactions, and upgrade transactions.
+  DatabaseHelper.java      Opens JDBC connections to MySQL for both DAOs.
+
+DATA MODELS (OBJECTS THAT HOLD RELATED VALUES)
+  Institution.java      Institution identity and contact details.
+  ServicePackage.java   Subscription speed, price, and connection status.
+  Infrastructure.java   Readiness, PC/LAN requirements, and infrastructure costs.
+  PaymentRecord.java    One payment type, amount, date, and institution ID.
+
+DATA FLOW
+  Staff action → Swing panel → validation/calculation service → DAO →
+  DatabaseHelper → MySQL. Returned data flows back to the panel for display.
+
+The models hold data, services apply rules, DAOs read/write MySQL, and Swing panels
+show information and collect staff actions.
+
+==============================================================================================================
+FILE: src/com/azani/dao/DatabaseHelper.java
+==============================================================================================================
+package com.azani.dao;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.SQLException;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+
+/** Creates configured JDBC connections for the application database. */
+public final class DatabaseHelper {
+    private static final String DEFAULT_URL = "jdbc:mysql://localhost:3306/azani_isp";
+    private static final String DB_user = "muddy";
+    private static final String DBpass = "@muddy";
+
+    // Stores the constructor inputs in this new DatabaseHelper object.
+    private DatabaseHelper() {}
+
+    // Reads configured database settings, opens a MySQL connection, and returns it to the caller.
+    public static Connection getConnection() throws SQLException {
+        Map<String, String> fileSettings;
+        try {
+            fileSettings = readEnvFile(Path.of(".env"));
+        } catch (IOException e) {
+            throw new SQLException("Could not read the .env database settings file.", e);
+        }
+
+        String url = setting("DB_URL", fileSettings, DEFAULT_URL);
+        String user = setting("DB_USER", fileSettings, DB_user);
+        String password = setting("DB_PASSWORD", fileSettings, DBpass);
+        if (user == null || password == null) {
+            throw new SQLException("Database credentials are missing. Set DB_USER and DB_PASSWORD in the environment or .env file.");
+        }
+
+        try {
+            Class.forName("com.mysql.cj.jdbc.Driver");
+            return DriverManager.getConnection(url, user, password);
+        } catch (ClassNotFoundException e) {
+            throw new SQLException("MySQL JDBC Driver is missing from the classpath.", e);
+        }
+    }
+
+    // Chooses a setting from the environment, configuration file, or supplied default.
+    private static String setting(String key, Map<String, String> fileSettings, String defaultValue) {
+        String value = System.getenv(key);
+        if (value != null && !value.isBlank()) return value.trim();
+        value = fileSettings.get(key);
+        return value == null || value.isBlank() ? defaultValue : value;
+    }
+
+    /** Reads simple KEY=value entries; environment variables override these values. */
+    // Reads KEY=value settings from the configuration file into a map.
+    private static Map<String, String> readEnvFile(Path path) throws IOException {
+        Map<String, String> settings = new HashMap<>();
+        if (!Files.isRegularFile(path)) return settings;
+
+        List<String> lines = Files.readAllLines(path, StandardCharsets.UTF_8);
+        for (String line : lines) {
+            String entry = line.trim();
+            if (entry.isEmpty() || entry.startsWith("#")) continue;
+            int separator = entry.indexOf('=');
+            if (separator <= 0) continue;
+
+            String key = entry.substring(0, separator).trim();
+            String value = entry.substring(separator + 1).trim();
+            if (value.length() >= 2 && ((value.startsWith("\"") && value.endsWith("\""))
+                    || (value.startsWith("'") && value.endsWith("'")))) {
+                value = value.substring(1, value.length() - 1);
+            }
+            settings.put(key, value);
+        }
+        return settings;
+    }
+}
+
+==============================================================================================================
+FILE: src/com/azani/dao/InstitutionDAO.java
+==============================================================================================================
+package com.azani.dao;
+
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import com.azani.model.Infrastructure;
+import com.azani.service.BillingManager;
+import java.util.List;
+import java.util.ArrayList;
+
+/** Reads and writes institution, subscription, dashboard, billing status, and report data in MySQL. */
+public class InstitutionDAO {
+
+    // Registration validation queries.
+
+    /**
+     * Checks if an institution name is already registered to prevent duplicates.
+     */
+    public boolean isNameTaken(String checkName) {
+        String sql = "SELECT COUNT(*) AS count FROM institutions WHERE name = ?";
+        try (Connection conn = DatabaseHelper.getConnection();
+             PreparedStatement pstmt = conn.prepareStatement(sql)) {
+            pstmt.setString(1, checkName);
+            ResultSet rs = pstmt.executeQuery();
+            if (rs.next()) {
+                return rs.getInt("count") > 0;
+            }
+        } catch (Exception e) {
+            e.printStackTrace();
+        }
+        return false;
+    }
+
+    /**
+     * Checks for duplicate email contact so that one person cannot register two institutions.
+     */
+    public boolean isEmailTaken(String checkEmail) {
+        String sql = "SELECT COUNT(*) AS count FROM institutions WHERE contact_email = ?";
+        try (Connection conn = DatabaseHelper.getConnection();
+             PreparedStatement pstmt = conn.prepareStatement(sql)) {
+            pstmt.setString(1, checkEmail);
+            ResultSet rs = pstmt.executeQuery();
+            if (rs.next()) {
+                return rs.getInt("count") > 0;
+            }
+        } catch (Exception e) {
+            e.printStackTrace();
+        }
+        return false;
+    }
+
+    // Institution registration and deletion.
+
+    /**
+     * Saves an institution and its subscription, infrastructure, and initial charges atomically.
+     */
+    public boolean registerInstitution(String name, String category, String contactName, String phone, String email,
+                                       int bandwidth, boolean infrastructureReady, int pcCount, int lanNodes) {
+        if (name == null || category == null || contactName == null || phone == null || email == null) return false;
+        if (!com.azani.service.ValidationService.isValidPhoneNumber(phone)
+                || !com.azani.service.ValidationService.isValidEmail(email)) return false;
+
+        double monthlyCost;
+        double pcCost;
+        double lanCost;
+        double installFee = infrastructureReady ? BillingManager.INSTALLATION_FEE_READY : 0.00;
+        try {
+            monthlyCost = BillingManager.getMonthlyBandwidthCost(bandwidth);
+            pcCost = infrastructureReady ? 0.00 : BillingManager.calculatePcCost(pcCount);
+            lanCost = infrastructureReady ? 0.00 : BillingManager.calculateLanCost(lanNodes);
+        } catch (IllegalArgumentException e) {
+            return false;
+        }
+
+        String insertInst = "INSERT INTO institutions (name, category, contact_name, contact_phone, contact_email, registration_date) VALUES(?, ?, ?, ?, ?, CURRENT_DATE)";
+        String insertSub = "INSERT INTO subscriptions (institution_id, bandwidth_mbps, monthly_cost, connection_status, billing_period) VALUES(?, ?, ?, 'ACTIVE', STR_TO_DATE(DATE_FORMAT(CURRENT_DATE, '%Y-%m-01'), '%Y-%m-%d'))";
+        String insertInfra = "INSERT INTO infrastructure (institution_id, is_ready, pcs_required, lan_nodes_required, pc_cost, lan_cost, installation_fee) VALUES(?, ?, ?, ?, ?, ?, ?)";
+        String insertPayment = "INSERT INTO payments (institution_id, payment_type, amount, payment_date, billing_period) " +
+                "VALUES(?, ?, ?, CURRENT_DATE, IF(?, STR_TO_DATE(DATE_FORMAT(CURRENT_DATE, '%Y-%m-01'), '%Y-%m-%d'), NULL))";
+
+        try (Connection conn = DatabaseHelper.getConnection()) {
+            // Save the institution and its related records as one unit.
+            conn.setAutoCommit(false);
+            try (PreparedStatement institutionStmt = conn.prepareStatement(insertInst, java.sql.Statement.RETURN_GENERATED_KEYS)) {
+                institutionStmt.setString(1, name.trim());
+                institutionStmt.setString(2, category.trim());
+                institutionStmt.setString(3, contactName.trim());
+                institutionStmt.setString(4, phone.trim());
+                institutionStmt.setString(5, email.trim().toLowerCase());
+                institutionStmt.executeUpdate();
+
+                int institutionId;
+                try (ResultSet keys = institutionStmt.getGeneratedKeys()) {
+                    if (!keys.next()) throw new SQLException("Database did not return the new institution ID.");
+                    institutionId = keys.getInt(1);
+                }
+
+                Infrastructure infrastructure = new Infrastructure(institutionId, infrastructureReady,
+                        infrastructureReady ? 0 : pcCount, infrastructureReady ? 0 : lanNodes, pcCost, lanCost, installFee);
+
+                try (PreparedStatement subscriptionStmt = conn.prepareStatement(insertSub)) {
+                    subscriptionStmt.setInt(1, institutionId);
+                    subscriptionStmt.setInt(2, bandwidth);
+                    subscriptionStmt.setDouble(3, monthlyCost);
+                    subscriptionStmt.executeUpdate();
+                }
+
+                try (PreparedStatement infrastructureStmt = conn.prepareStatement(insertInfra)) {
+                    infrastructureStmt.setInt(1, institutionId);
+                    infrastructureStmt.setBoolean(2, infrastructure.isReady());
+                    infrastructureStmt.setInt(3, infrastructure.getPcsRequired());
+                    infrastructureStmt.setInt(4, infrastructure.getLanNodesRequired());
+                    infrastructureStmt.setDouble(5, infrastructure.getPcCost());
+                    infrastructureStmt.setDouble(6, infrastructure.getLanCost());
+                    infrastructureStmt.setDouble(7, infrastructure.getInstallationFee());
+                    infrastructureStmt.executeUpdate();
+                }
+
+                try (PreparedStatement paymentStmt = conn.prepareStatement(insertPayment)) {
+                    insertPayment(paymentStmt, institutionId, "Registration Fee", BillingManager.REGISTRATION_FEE, false);
+                    insertPayment(paymentStmt, institutionId, "Monthly Bill", monthlyCost, true);
+                    if (installFee > 0) insertPayment(paymentStmt, institutionId, "Installation Fee", installFee, false);
+                    if (pcCost > 0) insertPayment(paymentStmt, institutionId, "Computer Fee", pcCost, false);
+                    if (lanCost > 0) insertPayment(paymentStmt, institutionId, "LAN Fee", lanCost, false);
+                }
+
+                conn.commit();
+                return true;
+            } catch (Exception e) {
+                conn.rollback();
+                throw e;
+            } finally {
+                conn.setAutoCommit(true);
+            }
+        } catch (Exception e) {
+            System.err.println("Error registering institution: " + e.getMessage());
+            return false;
+        }
+    }
+
+    // Adds one initial charge to the payment ledger using the supplied prepared statement.
+    private void insertPayment(PreparedStatement stmt, int institutionId, String type, double amount, boolean currentBillingPeriod) throws SQLException {
+        stmt.setInt(1, institutionId);
+        stmt.setString(2, type);
+        stmt.setDouble(3, amount);
+        stmt.setBoolean(4, currentBillingPeriod);
+        stmt.executeUpdate();
+    }
+
+    /**
+     * Deletes an institution permanently by name.
+     */
+    public boolean deleteInstitution(String institutionName) {
+        String sql = "DELETE FROM institutions WHERE name = ?";
+        try (Connection conn = DatabaseHelper.getConnection();
+             PreparedStatement pstmt = conn.prepareStatement(sql)) {
+            pstmt.setString(1, institutionName);
+            return pstmt.executeUpdate() > 0;
+        } catch (Exception e) {
+            e.printStackTrace();
+            return false;
+        }
+    }
+
+    // Institution search and dashboard retrieval.
+
+    /**
+     * Searches for a client by partial name and returns their full details.
+     * Returns a string array: [0] = ID, [1] = Full Name, [2] = Bandwidth, [3] = Cost
+     */
+    public String[] searchInstitutionByName(String partialName) {
+        String sql = "SELECT i.institution_id, i.name, s.bandwidth_mbps, s.monthly_cost " +
+                     "FROM institutions i " +
+                     "LEFT JOIN subscriptions s ON i.institution_id = s.institution_id " +
+                     "WHERE i.name LIKE ? LIMIT 1";
+
+        try (Connection conn = DatabaseHelper.getConnection();
+             PreparedStatement pstmt = conn.prepareStatement(sql)) {
+             
+            pstmt.setString(1, "%" + partialName + "%");
+            ResultSet rs = pstmt.executeQuery();
+
+            if (rs.next()) {
+                return new String[]{
+                    String.valueOf(rs.getInt("institution_id")),
+                    rs.getString("name"),
+                    String.valueOf(rs.getInt("bandwidth_mbps")),
+                    String.valueOf(rs.getDouble("monthly_cost"))
+                };
+            }
+        } catch (Exception e) {
+            e.printStackTrace();
+        }
+        return null;
+    }
+
+    /** Returns the 50t most recently registered active institutions for the dashboard. */
+    // Loads recent active institutions for the dashboard list.
+    public List<Object[]> getRecentRegistrations() {
+        List<Object[]> rows = new ArrayList<>();
+        String sql = "SELECT i.institution_id, i.name, i.category, s.bandwidth_mbps, s.connection_status " +
+                     "FROM institutions i " +
+                     "LEFT JOIN subscriptions s ON i.institution_id = s.institution_id " +
+                     "WHERE s.connection_status = 'ACTIVE' " +
+                     "ORDER BY i.institution_id  LIMIT 50";
+        try (Connection conn = DatabaseHelper.getConnection();
+             PreparedStatement pstmt = conn.prepareStatement(sql);
+             ResultSet rs = pstmt.executeQuery()) {
+            while (rs.next()) {
+                int bandwidth = rs.getInt("bandwidth_mbps");
+                rows.add(new Object[]{rs.getInt("institution_id"), rs.getString("name"), rs.getString("category"),
+                        bandwidth > 0 ? bandwidth + " MBPS" : "Pending Setup", rs.getString("connection_status")});
+            }
+        } catch (SQLException e) {
+            System.err.println("Error fetching recent institutions: " + e.getMessage());
+        }
+        return rows;
+    }
+
+    // Dashboard totals and chart data.
+
+    /**
+     * Calculates the total lifetime revenue from all payments ever made.
+     */
+    public double getTotalLifetimeRevenue() {
+        String sql = "SELECT SUM(amount) AS total FROM payments";
+        try (Connection conn = DatabaseHelper.getConnection();
+             PreparedStatement pstmt = conn.prepareStatement(sql);
+             ResultSet rs = pstmt.executeQuery()) {
+            if (rs.next()) {
+                return rs.getDouble("total");
+            }
+        } catch (Exception e) {
+            e.printStackTrace();
+        }
+        return 0.0;
+    }
+
+    // Counts the institution records in the database.
+    public int getTotalInstitutions() {
+        String sql = "SELECT COUNT(*) AS total FROM institutions";
+        try (Connection conn = DatabaseHelper.getConnection();
+             PreparedStatement pstmt = conn.prepareStatement(sql);
+             ResultSet rs = pstmt.executeQuery()) {
+            if (rs.next()) return rs.getInt("total");
+        } catch (SQLException e) {
+            e.printStackTrace();
+        }
+        return 0;
+    }
+
+    // Adds monthly subscription charges for active accounts.
+    public double getMonthlyRevenue() {
+        String sql = "SELECT SUM(monthly_cost) AS revenue FROM subscriptions WHERE connection_status = 'ACTIVE'";
+        try (Connection conn = DatabaseHelper.getConnection();
+             PreparedStatement pstmt = conn.prepareStatement(sql);
+             ResultSet rs = pstmt.executeQuery()) {
+            if (rs.next()) return rs.getDouble("revenue");
+        } catch (SQLException e) {
+            e.printStackTrace();
+        }
+        return 0.0;
+    }
+
+    /** Returns payment revenue grouped by month for the latest six months. */
+    // Groups payment revenue by month for the dashboard chart.
+    public List<Object[]> getMonthlyRevenueHistory() {
+        List<Object[]> rows = new ArrayList<>();
+        String sql = "SELECT DATE_FORMAT(payment_date, '%b %y') AS month_label, SUM(amount) AS revenue " +
+                     "FROM payments WHERE payment_date >= DATE_FORMAT(DATE_SUB(CURDATE(), INTERVAL 5 MONTH), '%Y-%m-01') " +
+                     "GROUP BY YEAR(payment_date), MONTH(payment_date), DATE_FORMAT(payment_date, '%b %y') " +
+                     "ORDER BY YEAR(payment_date), MONTH(payment_date)";
+        try (Connection conn = DatabaseHelper.getConnection();
+             PreparedStatement pstmt = conn.prepareStatement(sql);
+             ResultSet rs = pstmt.executeQuery()) {
+            while (rs.next()) rows.add(new Object[]{rs.getString("month_label"), rs.getDouble("revenue")});
+        } catch (SQLException e) {
+            e.printStackTrace();
+        }
+        return rows;
+    }
+
+    // Counts subscriptions that have the requested connection status.
+    public int getStatusCount(String status) {
+        String sql = "SELECT COUNT(*) AS total FROM subscriptions WHERE connection_status = ?";
+        try (Connection conn = DatabaseHelper.getConnection();
+             PreparedStatement pstmt = conn.prepareStatement(sql)) {
+            pstmt.setString(1, status);
+            try (ResultSet rs = pstmt.executeQuery()) {
+                if (rs.next()) return rs.getInt("total");
+            }
+        } catch (SQLException e) {
+            e.printStackTrace();
+        }
+        return 0;
+    }
+
+    // Subscription status transitions.
+
+    /**
+     * Use this method to change a client to 'OVERDUE' or 'DISCONNECTED'.
+     */
+    public boolean updateConnectionStatus(int institutionId, String newStatus) {
+        String sql = "UPDATE subscriptions SET connection_status = ? WHERE institution_id = ?";
+        try (Connection conn = DatabaseHelper.getConnection();
+             PreparedStatement pstmt = conn.prepareStatement(sql)) {
+            pstmt.setString(1, newStatus);
+            pstmt.setInt(2, institutionId);
+            return pstmt.executeUpdate() > 0;
+        } catch (SQLException e) {
+            e.printStackTrace();
+            return false;
+        }
+    }
+
+    /** Applies overdue fines and disconnects accounts according to their billing period. */
+    // Applies overdue fines and disconnection fees to subscriptions that have reached the configured dates.
+    public void runAutomatedBillingEngine() {
+        // Move unpaid active accounts to overdue after their grace month and apply the fine once.
+        String applyFinesSql = "UPDATE subscriptions " +
+                "SET connection_status = 'OVERDUE', fine_amount = ROUND(monthly_cost * ?, 2), " +
+                "overdue_since = DATE_ADD(LAST_DAY(DATE_ADD(billing_period, INTERVAL 1 MONTH)), INTERVAL 1 DAY), reconnection_fee = 0.00 " +
+                "WHERE connection_status = 'ACTIVE' " +
+                "AND CURRENT_DATE > LAST_DAY(DATE_ADD(billing_period, INTERVAL 1 MONTH))";
+        String applyDisconnectsSql = "UPDATE subscriptions " +
+                "SET connection_status = 'DISCONNECTED', reconnection_fee = ? " +
+                "WHERE connection_status = 'OVERDUE' " +
+                "AND CURRENT_DATE >= DATE_ADD(DATE_ADD(billing_period, INTERVAL 2 MONTH), INTERVAL 9 DAY)";
+
+        try (Connection conn = DatabaseHelper.getConnection()) {
+            conn.setAutoCommit(false);
+            try (PreparedStatement fineStmt = conn.prepareStatement(applyFinesSql);
+                 PreparedStatement disconnectStmt = conn.prepareStatement(applyDisconnectsSql)) {
+                fineStmt.setDouble(1, BillingManager.OVERDUE_FINE_RATE);
+                fineStmt.executeUpdate();
+                disconnectStmt.setDouble(1, BillingManager.RECONNECTION_FEE);
+                disconnectStmt.executeUpdate();
+                conn.commit();
+            } catch (SQLException e) {
+                conn.rollback();
+                throw e;
+            } finally {
+                conn.setAutoCommit(true);
+            }
+        } catch (SQLException e) {
+            System.err.println("Automated billing update failed: " + e.getMessage());
+        }
+    }
+    // Report queries.
+
+    // Loads the rows used by the defaulters report.
+    public List<Object[]> getDefaultersReport() {
+        List<Object[]> list = new ArrayList<>();
+        String sql = "SELECT i.institution_id, i.name, i.category, s.monthly_cost, s.fine_amount " +
+                     "FROM institutions i JOIN subscriptions s ON i.institution_id = s.institution_id WHERE s.connection_status = 'OVERDUE'";
+        try (Connection conn = DatabaseHelper.getConnection();
+             PreparedStatement pstmt = conn.prepareStatement(sql);
+             ResultSet rs = pstmt.executeQuery()) {
+            while (rs.next()) {
+                list.add(new Object[]{rs.getString(1), rs.getString(2), rs.getString(3), rs.getDouble(4), rs.getDouble(5)});
+            }
+        } catch (SQLException e) { e.printStackTrace(); }
+        return list;
+    }
+
+    // Loads disconnected accounts and their current amounts due.
+    public List<Object[]> getDisconnectedReport() {
+        List<Object[]> list = new ArrayList<>();
+        String sql = "SELECT i.institution_id, i.name, i.category, s.monthly_cost, s.fine_amount, s.reconnection_fee, " +
+                     "(s.monthly_cost + s.fine_amount + s.reconnection_fee) as total_due " +
+                     "FROM institutions i JOIN subscriptions s ON i.institution_id = s.institution_id WHERE s.connection_status = 'DISCONNECTED'";
+        try (Connection conn = DatabaseHelper.getConnection();
+             PreparedStatement pstmt = conn.prepareStatement(sql);
+             ResultSet rs = pstmt.executeQuery()) {
+            while (rs.next()) {
+                list.add(new Object[]{rs.getInt("institution_id"), rs.getString("name"), rs.getString("category"),
+                        rs.getDouble("monthly_cost"), rs.getDouble("fine_amount"), rs.getDouble("reconnection_fee"), rs.getDouble("total_due")});
+            }
+        } catch (SQLException e) { e.printStackTrace(); }
+        return list;
+    }
+
+    // Loads institution readiness, equipment counts, and infrastructure costs.
+    public List<Object[]> getInfrastructureReport() {
+        List<Object[]> list = new ArrayList<>();
+        String sql = "SELECT i.institution_id, i.name, i.category, f.is_ready, f.pcs_required, f.lan_nodes_required, " +
+                     "f.pc_cost, f.lan_cost, f.legacy_hardware_cost, f.installation_fee, " +
+                     "(f.pc_cost + f.lan_cost + f.legacy_hardware_cost + f.installation_fee) AS total_installation_cost " +
+                     "FROM institutions i JOIN infrastructure f ON i.institution_id = f.institution_id ORDER BY i.name";
+        try (Connection conn = DatabaseHelper.getConnection();
+             PreparedStatement pstmt = conn.prepareStatement(sql);
+             ResultSet rs = pstmt.executeQuery()) {
+            while (rs.next()) {
+                list.add(new Object[]{rs.getInt("institution_id"), rs.getString("name"), rs.getString("category"),
+                        rs.getBoolean("is_ready"), rs.getInt("pcs_required"), rs.getInt("lan_nodes_required"),
+                        rs.getDouble("pc_cost"), rs.getDouble("lan_cost"), rs.getDouble("legacy_hardware_cost"),
+                        rs.getDouble("installation_fee"), rs.getDouble("total_installation_cost")});
+            }
+        } catch (SQLException e) { e.printStackTrace(); }
+        return list;
+    }
+
+    // Groups current charges by institution category for the category report and chart.
+    public List<Object[]> getCategoryRevenueReport() {
+        List<Object[]> list = new ArrayList<>();
+        String sql = "SELECT i.category, SUM(s.monthly_cost) AS monthly_charges, SUM(s.fine_amount) AS overdue_fines, " +
+                     "SUM(s.reconnection_fee) AS reconnection_fees, " +
+                     "SUM(s.monthly_cost + s.fine_amount + s.reconnection_fee) AS total_due " +
+                     "FROM institutions i JOIN subscriptions s ON i.institution_id = s.institution_id " +
+                     "GROUP BY i.category ORDER BY i.category";
+        try (Connection conn = DatabaseHelper.getConnection();
+             PreparedStatement pstmt = conn.prepareStatement(sql);
+             ResultSet rs = pstmt.executeQuery()) {
+            while (rs.next()) {
+                list.add(new Object[]{rs.getString("category"), rs.getDouble("monthly_charges"),
+                        rs.getDouble("overdue_fines"), rs.getDouble("reconnection_fees"), rs.getDouble("total_due")});
+            }
+        } catch (SQLException e) { e.printStackTrace(); }
+        return list;
+    }
+
+    // Loads institution contact and subscription information for the directory.
+    public List<Object[]> getContactsDirectory() {
+        List<Object[]> list = new ArrayList<>();
+        String sql = "SELECT i.institution_id, i.name, i.category, i.contact_name, i.contact_phone, i.contact_email, " +
+                     "i.registration_date, s.bandwidth_mbps, s.monthly_cost, s.connection_status " +
+                     "FROM institutions i LEFT JOIN subscriptions s ON i.institution_id = s.institution_id ORDER BY i.name";
+        try (Connection conn = DatabaseHelper.getConnection();
+             PreparedStatement pstmt = conn.prepareStatement(sql);
+             ResultSet rs = pstmt.executeQuery()) {
+            while (rs.next()) {
+                list.add(new Object[]{rs.getInt("institution_id"), rs.getString("name"), rs.getString("category"),
+                        rs.getString("contact_name"), rs.getString("contact_phone"), rs.getString("contact_email"),
+                        rs.getDate("registration_date"), rs.getInt("bandwidth_mbps"), rs.getDouble("monthly_cost"),
+                        rs.getString("connection_status")});
+            }
+        } catch (SQLException e) { e.printStackTrace(); }
+        return list;
+    }
+
+    // Loads initial charges, payment totals, and current subscription balances by institution.
+    public List<Object[]> getInstitutionChargesReport() {
+        List<Object[]> list = new ArrayList<>();
+        String sql = "SELECT i.institution_id, i.name, i.category, " +
+                "COALESCE((SELECT SUM(p.amount) FROM payments p WHERE p.institution_id=i.institution_id AND p.payment_type='Registration Fee'),0) AS registration_fees, " +
+                "COALESCE((SELECT SUM(p.amount) FROM payments p WHERE p.institution_id=i.institution_id AND p.payment_type='Installation Fee'),0) AS installation_fees, " +
+                "COALESCE((SELECT SUM(p.amount) FROM payments p WHERE p.institution_id=i.institution_id AND p.payment_type='Computer Fee'),0) AS computer_fees, " +
+                "COALESCE((SELECT SUM(p.amount) FROM payments p WHERE p.institution_id=i.institution_id AND p.payment_type='LAN Fee'),0) AS lan_fees, " +
+                "COALESCE((SELECT SUM(p.amount) FROM payments p WHERE p.institution_id=i.institution_id AND p.payment_type='Monthly Bill'),0) AS monthly_payments_received, " +
+                "COALESCE((SELECT SUM(p.amount) FROM payments p WHERE p.institution_id=i.institution_id AND p.payment_type='Overdue/Reconnection'),0) AS late_payments_received, " +
+                "COALESCE((SELECT SUM(p.amount) FROM payments p WHERE p.institution_id=i.institution_id AND p.payment_type='Bandwidth Upgrade'),0) AS upgrade_payments_received, " +
+                "s.monthly_cost, s.fine_amount, s.reconnection_fee, " +
+                "(COALESCE((SELECT SUM(p.amount) FROM payments p WHERE p.institution_id=i.institution_id AND p.payment_type='Registration Fee'),0) + " +
+                "COALESCE((SELECT SUM(p.amount) FROM payments p WHERE p.institution_id=i.institution_id AND p.payment_type='Installation Fee'),0) + " +
+                "COALESCE((SELECT SUM(p.amount) FROM payments p WHERE p.institution_id=i.institution_id AND p.payment_type IN ('Computer Fee','LAN Fee','Hardware & LAN Fee')),0) + " +
+                "s.monthly_cost + s.fine_amount + s.reconnection_fee) AS total_service_amount " +
+                "FROM institutions i JOIN subscriptions s ON s.institution_id=i.institution_id ORDER BY i.name";
+        try (Connection conn = DatabaseHelper.getConnection();
+             PreparedStatement pstmt = conn.prepareStatement(sql);
+             ResultSet rs = pstmt.executeQuery()) {
+            while (rs.next()) {
+                list.add(new Object[]{rs.getInt("institution_id"), rs.getString("name"), rs.getString("category"),
+                        rs.getDouble("registration_fees"), rs.getDouble("installation_fees"), rs.getDouble("computer_fees"),
+                        rs.getDouble("lan_fees"), rs.getDouble("monthly_payments_received"),
+                        rs.getDouble("late_payments_received"), rs.getDouble("upgrade_payments_received"),
+                        rs.getDouble("monthly_cost"), rs.getDouble("fine_amount"), rs.getDouble("reconnection_fee"),
+                        rs.getDouble("total_service_amount")});
+            }
+        } catch (SQLException e) {
+            System.err.println("Error generating institution charges report: " + e.getMessage());
+        }
+        return list;
+    }
+
+}
+
+==============================================================================================================
+FILE: src/com/azani/dao/PaymentDAO.java
+==============================================================================================================
+package com.azani.dao;
+
+import com.azani.service.BillingManager;
+
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+
+/** Retrieves current billing details and records payments and bandwidth upgrades. */
+public class PaymentDAO {
+
+    /** Returns status, monthly cost, fine, and reconnection fee for one institution. */
+    // Loads the selected institution status and current balance details for the billing screen.
+    public String[] getClientBillingDetails(int institutionId) {
+        String sql = "SELECT connection_status, monthly_cost, fine_amount, reconnection_fee, " +
+                "CASE WHEN billing_period < STR_TO_DATE(DATE_FORMAT(CURRENT_DATE, '%Y-%m-01'), '%Y-%m-%d') THEN 1 ELSE 0 END AS bill_due " +
+                "FROM subscriptions WHERE institution_id = ?";
+        try (Connection conn = DatabaseHelper.getConnection();
+             PreparedStatement pstmt = conn.prepareStatement(sql)) {
+            pstmt.setInt(1, institutionId);
+            try (ResultSet rs = pstmt.executeQuery()) {
+                if (!rs.next()) return null;
+                return new String[]{rs.getString("connection_status"),
+                        String.valueOf(rs.getDouble("monthly_cost")),
+                        String.valueOf(rs.getDouble("fine_amount")),
+                        String.valueOf(rs.getDouble("reconnection_fee")),
+                        String.valueOf(rs.getBoolean("bill_due"))};
+            }
+        } catch (SQLException e) {
+            System.err.println("Error fetching billing details: " + e.getMessage());
+            return null;
+        }
+    }
+
+    /** Records only a full payment for the balance currently due, then restores service. */
+    // Checks the current amount due, records the payment, and updates the subscription in a transaction.
+    public boolean processPayment(int institutionId, String paymentType, double amount) {
+        if (!Double.isFinite(amount) || amount <= 0) return false;
+        String lockSql = "SELECT connection_status, monthly_cost, fine_amount, reconnection_fee, " +
+                "CASE WHEN billing_period < STR_TO_DATE(DATE_FORMAT(CURRENT_DATE, '%Y-%m-01'), '%Y-%m-%d') THEN 1 ELSE 0 END AS bill_due " +
+                "FROM subscriptions WHERE institution_id = ? FOR UPDATE";
+        String insertSql = "INSERT INTO payments (institution_id, payment_type, amount, payment_date, billing_period) " +
+                "VALUES (?, ?, ?, CURRENT_DATE, STR_TO_DATE(DATE_FORMAT(CURRENT_DATE, '%Y-%m-01'), '%Y-%m-%d'))";
+        String updateSql = "UPDATE subscriptions SET connection_status='ACTIVE', fine_amount=0.00, " +
+                "reconnection_fee=0.00, overdue_since=NULL, " +
+                "billing_period=STR_TO_DATE(DATE_FORMAT(CURRENT_DATE, '%Y-%m-01'), '%Y-%m-%d') " +
+                "WHERE institution_id=?";
+
+        try (Connection conn = DatabaseHelper.getConnection()) {
+            conn.setAutoCommit(false);
+            try {
+                String status;
+                double monthlyCost;
+                double fine;
+                double reconnection;
+                boolean billDue;
+                try (PreparedStatement lockStmt = conn.prepareStatement(lockSql)) {
+                    lockStmt.setInt(1, institutionId);
+                    try (ResultSet rs = lockStmt.executeQuery()) {
+                        if (!rs.next()) throw new SQLException("Subscription was not found.");
+                        status = rs.getString("connection_status");
+                        monthlyCost = rs.getDouble("monthly_cost");
+                        fine = rs.getDouble("fine_amount");
+                        reconnection = rs.getDouble("reconnection_fee");
+                        billDue = rs.getBoolean("bill_due");
+                    }
+                }
+
+                String requiredType = "ACTIVE".equals(status) ? "Monthly Bill" : "Overdue/Reconnection";
+                if (!requiredType.equals(paymentType)) throw new SQLException("Payment type does not match the subscription status.");
+                if ("ACTIVE".equals(status) && !billDue) {
+                    throw new SQLException("This institution has already paid the current billing month.");
+                }
+                double expected = BillingManager.roundMoney(monthlyCost + fine + reconnection);
+                if (Math.abs(BillingManager.roundMoney(amount) - expected) > 0.009) {
+                    throw new SQLException("Payment must equal the full amount due: KSh " + String.format("%,.2f", expected));
+                }
+
+                try (PreparedStatement insertStmt = conn.prepareStatement(insertSql)) {
+                    insertStmt.setInt(1, institutionId);
+                    insertStmt.setString(2, paymentType);
+                    insertStmt.setDouble(3, expected);
+                    insertStmt.executeUpdate();
+                }
+                try (PreparedStatement updateStmt = conn.prepareStatement(updateSql)) {
+                    updateStmt.setInt(1, institutionId);
+                    if (updateStmt.executeUpdate() != 1) throw new SQLException("Subscription status was not updated.");
+                }
+                conn.commit();
+                return true;
+            } catch (Exception e) {
+                conn.rollback();
+                System.err.println("Payment was not recorded: " + e.getMessage());
+                return false;
+            } finally {
+                conn.setAutoCommit(true);
+            }
+        } catch (SQLException e) {
+            System.err.println("Error processing payment: " + e.getMessage());
+            return false;
+        }
+    }
+
+    /** Applies a higher bandwidth tier only to an active subscription and records its discounted monthly charge. */
+    // Checks the requested tier and records the subscription change and payment in a transaction.
+    public boolean upgradeBandwidth(int institutionId, int newBandwidth, double discountedMonthlyCost, double paymentAmount) {
+        double expectedCost;
+        try {
+            expectedCost = BillingManager.calculateUpgradeCost(newBandwidth);
+        } catch (IllegalArgumentException e) {
+            return false;
+        }
+        if (Math.abs(BillingManager.roundMoney(discountedMonthlyCost) - expectedCost) > 0.009
+                || Math.abs(BillingManager.roundMoney(paymentAmount) - expectedCost) > 0.009) return false;
+
+        String lockSql = "SELECT bandwidth_mbps, connection_status FROM subscriptions WHERE institution_id=? FOR UPDATE";
+        String insertSql = "INSERT INTO payments (institution_id, payment_type, amount, payment_date, billing_period) " +
+                "VALUES (?, 'Bandwidth Upgrade', ?, CURRENT_DATE, STR_TO_DATE(DATE_FORMAT(CURRENT_DATE, '%Y-%m-01'), '%Y-%m-%d'))";
+        String updateSql = "UPDATE subscriptions SET bandwidth_mbps=?, monthly_cost=?, " +
+                "billing_period=STR_TO_DATE(DATE_FORMAT(CURRENT_DATE, '%Y-%m-01'), '%Y-%m-%d') " +
+                "WHERE institution_id=? AND connection_status='ACTIVE'";
+
+        try (Connection conn = DatabaseHelper.getConnection()) {
+            conn.setAutoCommit(false);
+            try {
+                try (PreparedStatement lockStmt = conn.prepareStatement(lockSql)) {
+                    lockStmt.setInt(1, institutionId);
+                    try (ResultSet rs = lockStmt.executeQuery()) {
+                        if (!rs.next() || !"ACTIVE".equals(rs.getString("connection_status"))
+                                || newBandwidth <= rs.getInt("bandwidth_mbps")) {
+                            throw new SQLException("Only active clients can upgrade to a higher bandwidth tier.");
+                        }
+                    }
+                }
+                try (PreparedStatement updateStmt = conn.prepareStatement(updateSql)) {
+                    updateStmt.setInt(1, newBandwidth);
+                    updateStmt.setDouble(2, expectedCost);
+                    updateStmt.setInt(3, institutionId);
+                    if (updateStmt.executeUpdate() != 1) throw new SQLException("Subscription was not updated.");
+                }
+                try (PreparedStatement insertStmt = conn.prepareStatement(insertSql)) {
+                    insertStmt.setInt(1, institutionId);
+                    insertStmt.setDouble(2, expectedCost);
+                    insertStmt.executeUpdate();
+                }
+                conn.commit();
+                return true;
+            } catch (Exception e) {
+                conn.rollback();
+                System.err.println("Bandwidth upgrade was not recorded: " + e.getMessage());
+                return false;
+            } finally {
+                conn.setAutoCommit(true);
+            }
+        } catch (SQLException e) {
+            System.err.println("Error processing bandwidth upgrade: " + e.getMessage());
+            return false;
+        }
+    }
+
+    // Adds payment amounts that match the requested payment type.
+    public double getTotalRevenueByType(String paymentType) {
+        String sql = "SELECT COALESCE(SUM(amount), 0) AS total FROM payments WHERE payment_type = ?";
+        try (Connection conn = DatabaseHelper.getConnection();
+             PreparedStatement pstmt = conn.prepareStatement(sql)) {
+            pstmt.setString(1, paymentType);
+            try (ResultSet rs = pstmt.executeQuery()) {
+                return rs.next() ? rs.getDouble("total") : 0.0;
+            }
+        } catch (SQLException e) {
+            System.err.println("Error calculating revenue by type: " + e.getMessage());
+            return 0.0;
+        }
+    }
+}
+
+==============================================================================================================
+FILE: src/com/azani/model/Infrastructure.java
+==============================================================================================================
+package com.azani.model;
+
+/** Stores infrastructure readiness, equipment requirements, and related charges. */
+public final class Infrastructure {
+    private final int institutionId;
+    private final boolean ready;
+    private final int pcsRequired;
+    private final int lanNodesRequired;
+    private final double pcCost;
+    private final double lanCost;
+    private final double installationFee;
+
+    // Stores the constructor inputs in this new Infrastructure object.
+    public Infrastructure(int institutionId, boolean ready, int pcsRequired, int lanNodesRequired,
+                          double pcCost, double lanCost, double installationFee) {
+        this.institutionId = institutionId;
+        this.ready = ready;
+        this.pcsRequired = pcsRequired;
+        this.lanNodesRequired = lanNodesRequired;
+        this.pcCost = pcCost;
+        this.lanCost = lanCost;
+        this.installationFee = installationFee;
+    }
+
+    // Returns the database ID of the institution that owns this infrastructure record.
+    public int getInstitutionId() { return institutionId; }
+    // Returns whether the institution is marked ready for installation.
+    public boolean isReady() { return ready; }
+    // Returns how many PCs the institution requires.
+    public int getPcsRequired() { return pcsRequired; }
+    // Returns how many LAN nodes the institution requires.
+    public int getLanNodesRequired() { return lanNodesRequired; }
+    // Returns the calculated PC charge.
+    public double getPcCost() { return pcCost; }
+    // Returns the calculated LAN charge.
+    public double getLanCost() { return lanCost; }
+    // Returns the installation charge for this institution.
+    public double getInstallationFee() { return installationFee; }
+}
+
+==============================================================================================================
+FILE: src/com/azani/model/Institution.java
+==============================================================================================================
+package com.azani.model;
+
+/** Stores the identity and contact details of an institution. */
+public class Institution {
+    private int id;
+    private String name;
+    private String category;
+    private String contactName;
+    private String contactPhone;
+
+    // Stores the constructor inputs in this new Institution object.
+    public Institution(int id, String name, String category, String contactName, String contactPhone) {
+        this.id = id;
+        this.name = name;
+        this.category = category;
+        this.contactName = contactName;
+        this.contactPhone = contactPhone;
+    }
+
+    // Returns the institution database ID.
+    public int getId() { return id; }
+    // Returns the institution name.
+    public String getName() { return name; }
+    // Returns the institution category.
+    public String getCategory() { return category; }
+    // Returns the main contact person name.
+    public String getContactName() { return contactName; }
+    // Returns the main contact phone number.
+    public String getContactPhone() { return contactPhone; }
+}
+
+==============================================================================================================
+FILE: src/com/azani/model/PaymentRecord.java
+==============================================================================================================
+package com.azani.model;
+
+/** Stores the details of one payment ledger entry. */
+public class PaymentRecord {
+    private int institutionId;
+    private String paymentType;
+    private double amount;
+    private String date;
+
+    // Stores the constructor inputs in this new PaymentRecord object.
+    public PaymentRecord(int institutionId, String paymentType, double amount, String date) {
+        this.institutionId = institutionId;
+        this.paymentType = paymentType;
+        this.amount = amount;
+        this.date = date;
+    }
+
+    // Returns the ID of the institution that made this payment.
+    public int getInstitutionId() { return institutionId; }
+    // Returns the label describing what this payment was for.
+    public String getPaymentType() { return paymentType; }
+    // Returns the amount recorded for this payment.
+    public double getAmount() { return amount; }
+    // Returns the payment date stored in this object.
+    public String getDate() { return date; }
+}
+
+==============================================================================================================
+FILE: src/com/azani/model/ServicePackage.java
+==============================================================================================================
+package com.azani.model;
+
+/** Stores the speed, monthly price, and status of one subscription. */
+public class ServicePackage {
+    private int subscriptionId;
+    private int institutionId;
+    private int bandwidthMbps;
+    private double monthlyCost;
+    private String connectionStatus;
+
+    // Stores the constructor inputs in this new ServicePackage object.
+    public ServicePackage(int subscriptionId, int institutionId, int bandwidthMbps, double monthlyCost, String connectionStatus) {
+        this.subscriptionId = subscriptionId;
+        this.institutionId = institutionId;
+        this.bandwidthMbps = bandwidthMbps;
+        this.monthlyCost = monthlyCost;
+        this.connectionStatus = connectionStatus;
+    }
+
+    // Returns the subscription database ID.
+    public int getSubscriptionId() { return subscriptionId; }
+    // Returns the ID of the institution that owns this subscription.
+    public int getInstitutionId() { return institutionId; }
+    // Returns the subscription internet speed in Mbps.
+    public int getBandwidthMbps() { return bandwidthMbps; }
+    // Returns the subscription monthly charge.
+    public double getMonthlyCost() { return monthlyCost; }
+    // Returns whether this subscription is active, overdue, or disconnected.
+    public String getConnectionStatus() { return connectionStatus; }
+}
+
+==============================================================================================================
+FILE: src/com/azani/service/BillingManager.java
+==============================================================================================================
+package com.azani.service;
+
+import java.math.BigDecimal;
+import java.math.RoundingMode;
+
+/** Business calculations for Azani ISP fees and monthly billing. */
+/** Defines the shared prices and calculations used by registration and billing. */
+public final class BillingManager {
+    public static final double REGISTRATION_FEE = 8500.00;
+    public static final double INSTALLATION_FEE_READY = 10000.00;
+    public static final double PC_COST = 40000.00;
+    public static final double RECONNECTION_FEE = 1000.00;
+    public static final double OVERDUE_FINE_RATE = 0.15;
+    public static final double UPGRADE_DISCOUNT_RATE = 0.10;
+
+    // Stores the constructor inputs in this new BillingManager object.
+    private BillingManager() {}
+
+    // Returns the standard monthly price for a supported bandwidth tier.
+    public static double getMonthlyBandwidthCost(int bandwidthMbps) {
+        return switch (bandwidthMbps) {
+            case 4 -> 1200.00;
+            case 10 -> 2000.00;
+            case 20 -> 3500.00;
+            case 25 -> 4000.00;
+            case 50 -> 7000.00;
+            default -> throw new IllegalArgumentException("Unsupported bandwidth tier: " + bandwidthMbps + " Mbps");
+        };
+    }
+
+    // Checks PC and LAN counts, calculates their charges, and returns the combined hardware cost.
+    public static double calculateHardwareCost(int pcCount, int lanNodes) {
+        validateInfrastructureCounts(pcCount, lanNodes);
+        return calculatePcCost(pcCount) + calculateLanCost(lanNodes);
+    }
+
+    // Calculates the PC charge from the number of required computers.
+    public static double calculatePcCost(int pcCount) {
+        if (pcCount < 0) throw new IllegalArgumentException("PC count cannot be negative.");
+        return pcCount * PC_COST;
+    }
+
+    // Returns the LAN charge for the supplied node-count range.
+    public static double calculateLanCost(int lanNodes) {
+        if (lanNodes == 0) return 0.00;
+        if (lanNodes >= 2 && lanNodes <= 10) return 10000.00;
+        if (lanNodes <= 20 && lanNodes >= 11) return 20000.00;
+        if (lanNodes <= 40 && lanNodes >= 21) return 30000.00;
+        if (lanNodes <= 100 && lanNodes >= 41) return 40000.00;
+        throw new IllegalArgumentException("LAN nodes must be 0 or between 2 and 100.");
+    }
+
+    // Applies the upgrade discount to a supported tier price.
+    public static double calculateUpgradeCost(int newBandwidthMbps) {
+        double standardCost = getMonthlyBandwidthCost(newBandwidthMbps);
+        return roundMoney(standardCost * (1.0 - UPGRADE_DISCOUNT_RATE));
+    }
+
+    // Calculates the overdue fine as a percentage of the supplied amount.
+    public static double calculateOverdueFine(double amountDue) {
+        if (amountDue < 0) throw new IllegalArgumentException("Amount cannot be negative.");
+        return roundMoney(amountDue * OVERDUE_FINE_RATE);
+    }
+
+    // Adds the monthly charge, overdue fine, and reconnection fee.
+    public static double calculateReconnectionTotal(double monthlyCost, double fine) {
+        if (monthlyCost < 0 || fine < 0) throw new IllegalArgumentException("Amounts cannot be negative.");
+        return roundMoney(monthlyCost + fine + RECONNECTION_FEE);
+    }
+
+    // Adds the monthly charge, overdue fine, and reconnection fee.
+    public static double calculateReconnectionTotal(double monthlyCost) {
+        return calculateReconnectionTotal(monthlyCost, calculateOverdueFine(monthlyCost));
+    }
+
+    // Rounds the supplied amount to two decimal places using half-up rounding.
+    public static double roundMoney(double amount) {
+        return BigDecimal.valueOf(amount).setScale(2, RoundingMode.HALF_UP).doubleValue();
+    }
+
+    // Rejects negative PC counts and LAN counts outside the supported range.
+    private static void validateInfrastructureCounts(int pcCount, int lanNodes) {
+        if (pcCount < 0) throw new IllegalArgumentException("PC count cannot be negative.");
+        if (lanNodes != 0 && (lanNodes < 2 || lanNodes > 100)) {
+            throw new IllegalArgumentException("LAN nodes must be 0 or between 2 and 100.");
+        }
+    }
+}
+
+==============================================================================================================
+FILE: src/com/azani/service/ValidationService.java
+==============================================================================================================
+package com.azani.service;
+
+/** Checks the formats and ranges of values entered in the forms. */
+public final class ValidationService {
+    // Stores the constructor inputs in this new ValidationService object.
+    private ValidationService() {}
+
+    // Returns whether text is missing or contains only whitespace.
+    public static boolean isFieldEmpty(String text) {
+        return text == null || text.trim().isEmpty();
+    }
+
+    // Checks that a phone number matches the supported Kenyan mobile format.
+    public static boolean isValidPhoneNumber(String phone) {
+        return phone != null && phone.matches("^(07|01)\\d{8}$");
+    }
+
+    // Checks that an email address matches the application email format.
+    public static boolean isValidEmail(String email) {
+        return email != null && email.matches("^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}$");
+    }
+
+    // Checks that text contains a whole number of zero or greater.
+    public static boolean isNonNegativeInteger(String value) {
+        if (isFieldEmpty(value) || !value.trim().matches("\\d+")) return false;
+        try {
+            return Integer.parseInt(value.trim()) >= 0;
+        } catch (NumberFormatException e) {
+            return false;
+        }
+    }
+
+    // Checks that the LAN count is zero or between two and one hundred.
+    public static boolean isValidLanNodeCount(String value) {
+        if (!isNonNegativeInteger(value)) return false;
+        int count = Integer.parseInt(value.trim());
+        return count == 0 || (count >= 2 && count <= 100);
+    }
+
+    // Checks that text can be read as a finite numeric value.
+    public static boolean isNumeric(String value) {
+        if (isFieldEmpty(value)) return false;
+        try {
+            return Double.isFinite(Double.parseDouble(value.trim()));
+        } catch (NumberFormatException e) {
+            return false;
+        }
+    }
+}
+
+==============================================================================================================
+FILE: src/com/azani/ui/MainDashboard.java
+==============================================================================================================
+package com.azani.ui;
+
+import com.azani.ui.Panels.HomePanel;
+import com.azani.ui.Panels.RegisterPanel;
+import com.azani.ui.Panels.BillingPanel;
+import com.azani.ui.Panels.ReportsPanel;
+
+import javax.swing.*;
+import java.awt.*;
+import java.awt.event.MouseAdapter;
+import java.awt.event.MouseEvent;
+
+/** Creates the main window and connects the application screens. */
+public class MainDashboard extends JFrame {
+
+    // Shared colors used by the sidebar and its selected state.
+    private final Color navyBlue = new Color(26, 32, 44);
+    private final Color navyHover = new Color(39, 48, 67); // Lighter color for hover effect
+    private final Color textGray = new Color(148, 163, 184);
+    private final Color teal = new Color(32, 201, 151);
+
+    // Track which button is currently active
+    private JButton activeButton;
+
+    // Stores the constructor inputs in this new MainDashboard object.
+    public MainDashboard() {
+        // Configure the application window before building its panels.
+        setSize(1200, 750); // Optimized for modern screens
+        setLocationRelativeTo(null);
+        setDefaultCloseOperation(JFrame.EXIT_ON_CLOSE);
+        setTitle("AZANI ISP - Management System");
+        ImageIcon rawWifi = new ImageIcon(getClass().getResource("/com/azani/ui/icons/wifi.png"));
+        Image scaledWifi = rawWifi.getImage().getScaledInstance(28, 28, Image.SCALE_SMOOTH);
+        setIconImage(scaledWifi);
+
+        JPanel mainPanel = new JPanel(new BorderLayout());
+
+        // CardLayout keeps each screen in the same content area.
+        CardLayout cardLayout = new CardLayout();
+        JPanel contentPanel = new JPanel(cardLayout);
+
+        HomePanel homePage = new HomePanel();
+        RegisterPanel registrationPage = new RegisterPanel();
+        BillingPanel paymentsPage = new BillingPanel();
+        ReportsPanel reportsPage = new ReportsPanel();
+        registrationPage.setOnDataChanged(homePage::loadRealData);
+        paymentsPage.setOnDataChanged(homePage::loadRealData);
+
+        contentPanel.add(homePage, "HOME");
+        contentPanel.add(registrationPage, "REGISTER");
+        contentPanel.add(paymentsPage, "PAYMENTS");
+        contentPanel.add(reportsPage, "REPORTS");
+
+        // The sidebar stays fixed while the selected screen fills the remaining space.
+        JPanel sidebarPanel = new JPanel(new BorderLayout());
+        sidebarPanel.setBackground(navyBlue);
+        sidebarPanel.setPreferredSize(new Dimension(260, 0)); // Fixed width for sidebar
+
+        // Sidebar branding.
+        JPanel logoPanel = new JPanel(new FlowLayout(FlowLayout.LEFT, 20, 25));
+        logoPanel.setBackground(navyBlue);
+
+        try {
+            JLabel wifiIcon = new JLabel(new ImageIcon(scaledWifi));
+            logoPanel.add(wifiIcon);
+        } catch (Exception e) {
+            System.out.println("Icon missing: wifi.png");
+        }
+        
+        JLabel lblAzani = new JLabel("AZANI");
+        lblAzani.setForeground(Color.WHITE);
+        lblAzani.setFont(new Font("Segoe UI", Font.BOLD, 24));
+        
+        JLabel lblIsp = new JLabel("ISP");
+        lblIsp.setForeground(teal);
+        lblIsp.setFont(new Font("Segoe UI", Font.BOLD, 24));
+        
+        logoPanel.add(lblAzani);
+        logoPanel.add(lblIsp);
+        sidebarPanel.add(logoPanel, BorderLayout.NORTH);
+
+        // Navigation buttons share one style and one card name per screen.
+        JPanel menuPanel = new JPanel();
+        menuPanel.setLayout(new BoxLayout(menuPanel, BoxLayout.Y_AXIS));
+        menuPanel.setBackground(navyBlue);
+        menuPanel.setBorder(BorderFactory.createEmptyBorder(10, 0, 10, 0)); 
+
+        JLabel textMenu = new JLabel("MAIN MENU");
+        textMenu.setForeground(textGray);
+        textMenu.setFont(new Font("Segoe UI", Font.BOLD, 12));
+        textMenu.setBorder(BorderFactory.createEmptyBorder(0, 25, 15, 0));
+        textMenu.setAlignmentX(Component.LEFT_ALIGNMENT);
+        menuPanel.add(textMenu);
+        
+        JButton dashboardBtn = createSidebarButton("Dashboard", "/com/azani/ui/icons/dashboard.png");
+        JButton registrationBtn = createSidebarButton("Registration", "/com/azani/ui/icons/registration.png");
+        JButton paymentsBtn = createSidebarButton("Payments & Billing", "/com/azani/ui/icons/billing.png");
+        JButton reportsBtn = createSidebarButton("Reports", "/com/azani/ui/icons/reports.png");
+
+        JButton[] allButtons = {dashboardBtn, registrationBtn, paymentsBtn, reportsBtn};
+
+        // Keep the selected button style in sync with the visible card.
+        addMenuLogic(dashboardBtn, "HOME", cardLayout, contentPanel, allButtons);
+        addMenuLogic(registrationBtn, "REGISTER", cardLayout, contentPanel, allButtons);
+        addMenuLogic(paymentsBtn, "PAYMENTS", cardLayout, contentPanel, allButtons);
+        addMenuLogic(reportsBtn, "REPORTS", cardLayout, contentPanel, allButtons);
+        reportsBtn.addActionListener(e -> reportsPage.loadReportData());
+        
+        // Dashboard is the first card shown at startup.
+        activeButton = dashboardBtn;
+        dashboardBtn.setBackground(teal);
+        dashboardBtn.setFont(new Font("Segoe UI", Font.BOLD, 15));
+
+        menuPanel.add(dashboardBtn);
+        menuPanel.add(Box.createVerticalStrut(5));
+        menuPanel.add(registrationBtn);
+        menuPanel.add(Box.createVerticalStrut(5));
+        menuPanel.add(paymentsBtn);
+        menuPanel.add(Box.createVerticalStrut(5));
+        menuPanel.add(reportsBtn);
+
+        sidebarPanel.add(menuPanel, BorderLayout.CENTER);
+
+        // Admin identity footer.
+        JPanel adminPanel = new JPanel(new FlowLayout(FlowLayout.LEFT, 15, 20));
+        adminPanel.setBackground(navyBlue);
+        adminPanel.setBorder(BorderFactory.createMatteBorder(1, 0, 0, 0, new Color(39, 48, 67))); // Subtle separator line
+
+        JLabel avatar = new JLabel("   A   ");
+        avatar.setOpaque(true);
+        avatar.setBackground(teal);
+        avatar.setForeground(Color.WHITE);
+        avatar.setFont(new Font("Segoe UI", Font.BOLD, 18));
+        
+        JPanel adminTextPanel = new JPanel(new GridLayout(2, 1));
+        adminTextPanel.setBackground(navyBlue);
+        JLabel adminName = new JLabel("Admin User");
+        adminName.setForeground(Color.WHITE);
+        adminName.setFont(new Font("Segoe UI", Font.BOLD, 14));
+        JLabel adminRole = new JLabel("System Manager");
+        adminRole.setForeground(textGray);
+        adminRole.setFont(new Font("Segoe UI", Font.PLAIN, 12));
+        
+        adminTextPanel.add(adminName);
+        adminTextPanel.add(adminRole);
+        
+        adminPanel.add(avatar);
+        adminPanel.add(adminTextPanel);
+        
+        sidebarPanel.add(adminPanel, BorderLayout.SOUTH);
+        
+        // Assemble the sidebar and screen area in the main window.
+        mainPanel.add(sidebarPanel, BorderLayout.WEST);
+        mainPanel.add(contentPanel, BorderLayout.CENTER);
+
+        add(mainPanel);
+    }
+    
+    /**
+     * Creates a sidebar button and loads its icon from the classpath.
+     */
+    private JButton createSidebarButton(String text, String iconPath) {
+        JButton btn = new JButton(text);
+        btn.setForeground(Color.WHITE);
+        btn.setBackground(navyBlue);
+        btn.setFont(new Font("Segoe UI", Font.PLAIN, 15));
+        btn.setFocusPainted(false);
+        btn.setBorderPainted(false);
+        btn.setHorizontalAlignment(SwingConstants.LEFT);
+        btn.setOpaque(true);
+        btn.setCursor(new Cursor(Cursor.HAND_CURSOR));
+        btn.setAlignmentX(Component.LEFT_ALIGNMENT);
+        btn.setMaximumSize(new Dimension(Integer.MAX_VALUE, 45)); // Uniform height
+        btn.setBorder(BorderFactory.createEmptyBorder(10, 25, 10, 25)); // Inner padding
+
+        try {
+            ImageIcon icon = new ImageIcon(getClass().getResource(iconPath));
+            btn.setIcon(icon);
+            btn.setIconTextGap(15);
+        } catch (Exception e) {
+            System.out.println("Icon missing: " + iconPath);
+        }
+
+        // Hovering must not override the selected button color.
+        btn.addMouseListener(new MouseAdapter() {
+            @Override
+            // Changes the component appearance while the pointer is over it.
+            public void mouseEntered(MouseEvent e) {
+                if (btn != activeButton) {
+                    btn.setBackground(navyHover);
+                }
+            }
+            @Override
+            // Restores the component appearance after the pointer leaves it.
+            public void mouseExited(MouseEvent e) {
+                if (btn != activeButton) {
+                    btn.setBackground(navyBlue);
+                }
+            }
+        });
+
+        return btn;
+    }
+
+    /**
+     * Shows the requested screen and updates the selected button styling.
+     */
+    private void addMenuLogic(JButton btn, String cardName, CardLayout layout, JPanel container, JButton[] allBtns) {
+        btn.addActionListener(e -> {
+            layout.show(container, cardName);
+            activeButton = btn;
+            
+            for (JButton b : allBtns) {
+                b.setBackground(navyBlue);
+                b.setFont(new Font("Segoe UI", Font.PLAIN, 15));
+            }
+            
+            btn.setBackground(teal);
+            btn.setFont(new Font("Segoe UI", Font.BOLD, 15));
+        });
+    }
+
+    // Starts the Swing application by creating and displaying the main window on the UI thread.
+    public static void main(String[] args) {
+        try {
+            javax.swing.UIManager.put("defaultFont", new java.awt.Font("Segoe UI", java.awt.Font.PLAIN, 14));
+            
+            javax.swing.UIManager.setLookAndFeel("com.formdev.flatlaf.FlatLightLaf");
+
+            javax.swing.UIManager.put("Button.arc", 8);
+            javax.swing.UIManager.put("Component.arc", 8);
+            javax.swing.UIManager.put("TextComponent.arc", 8);
+
+            System.setProperty("flatlaf.useNativeLibrary", "true");
+
+        } catch(Exception e) {
+            System.out.println(e);
+        }
+        
+        SwingUtilities.invokeLater(() -> {
+            new MainDashboard().setVisible(true);
+        });
+    }
+}
+
+==============================================================================================================
+FILE: src/com/azani/ui/Panels/BillingPanel.java
+==============================================================================================================
+package com.azani.ui.Panels;
+
+import com.azani.dao.PaymentDAO;
+import com.azani.dao.InstitutionDAO;
+import com.azani.service.BillingManager;
+
+import javax.swing.*;
+import java.awt.*;
+import javax.swing.event.DocumentEvent;
+import javax.swing.event.DocumentListener;
+import java.awt.event.MouseAdapter;
+import java.awt.event.MouseEvent;
+
+/** Builds the billing screen for searching accounts, collecting payments, and requesting upgrades. */
+public class BillingPanel extends JPanel {
+    
+    // Components read or updated by billing actions.
+    private JLabel suggestionLabel;
+    private JTextField searchArea;
+    private JTextField amountPaid;
+    private JTextArea billPreview;
+    private JButton recordBtn;
+    private JComboBox<String> bandwidthCombo;
+    private JLabel discountDisplay;
+    
+    // State returned for the selected institution and the pending upgrade.
+    private String currentPaymentType = "Monthly Bill";
+    private int currentSelectedBandwidth = 0;
+    private double currentDiscountedCost = 0.0;
+    private Runnable onDataChanged;
+
+    // Stores the constructor inputs in this new BillingPanel object.
+    public BillingPanel() {
+        setLayout(new BorderLayout());
+        
+        // Colors used by the billing screen.
+        Color bgApp = new Color(248, 250, 252);         // Slate 50
+        Color cardSurface = Color.WHITE;                // Clean White
+        Color primaryAccent = new Color(14, 165, 233);  // Sky Blue 500
+        Color upgradeCard = new Color(15, 118, 100);    // Teal 700
+        Color textDark = new Color(15, 23, 42);         // Slate 900
+        Color textMuted = new Color(100, 116, 139);     // Slate 500
+
+        setBackground(bgApp);
+
+        // --- 1. TITLE PANEL ---
+        JPanel titlePanel = new JPanel(new BorderLayout());
+        titlePanel.setBackground(cardSurface);
+        titlePanel.setBorder(BorderFactory.createEmptyBorder(15, 20, 15, 20));
+
+        JLabel billingLabel = new JLabel("Payments & Billing");
+        billingLabel.setFont(new Font("Segoe UI", Font.BOLD, 18));
+        billingLabel.setForeground(textDark);
+        titlePanel.add(billingLabel, BorderLayout.WEST);
+
+        // --- 2. MAIN CONTENTS CONTAINER ---
+        JPanel contentPanel = new JPanel(new BorderLayout(20, 0));
+        contentPanel.setBackground(bgApp);
+        contentPanel.setBorder(BorderFactory.createEmptyBorder(20, 20, 20, 20));
+
+        // --- 3. LEFT CARD: PAYMENT PROCESSING ---
+        JPanel paymentPanel = new JPanel();
+        paymentPanel.setLayout(new BoxLayout(paymentPanel, BoxLayout.Y_AXIS));
+        paymentPanel.setBackground(cardSurface);
+        paymentPanel.setBorder(BorderFactory.createEmptyBorder(30, 30, 30, 30)); 
+
+        JLabel processTitle = new JLabel("Process Payment");
+        processTitle.setFont(new Font("Segoe UI", Font.BOLD, 18)); 
+        processTitle.setForeground(textDark);
+        processTitle.setAlignmentX(Component.LEFT_ALIGNMENT);
+
+        JLabel searchLbl = new JLabel("Search Institution by Name...");
+        searchLbl.setFont(new Font("Segoe UI", Font.PLAIN, 14)); 
+        searchLbl.setForeground(textMuted);
+        searchLbl.setAlignmentX(Component.LEFT_ALIGNMENT);
+        
+        searchArea = new JTextField();
+        styleTextField(searchArea);
+        searchArea.setAlignmentX(Component.LEFT_ALIGNMENT);
+        searchArea.setPreferredSize(new Dimension(0, 45)); 
+        searchArea.setMaximumSize(new Dimension(Integer.MAX_VALUE, 45));
+
+        suggestionLabel = new JLabel("Start typing to search...");
+        suggestionLabel.setFont(new Font("Segoe UI", Font.PLAIN, 13));
+        suggestionLabel.setForeground(primaryAccent);
+        suggestionLabel.setCursor(new Cursor(Cursor.HAND_CURSOR));
+        
+        // Show the selected account's current balance breakdown.
+        billPreview = new JTextArea(6, 30);
+        billPreview.setEditable(false);
+        billPreview.setBackground(bgApp);
+        billPreview.setFont(new Font("Monospaced", Font.PLAIN, 13));
+        billPreview.setBorder(BorderFactory.createCompoundBorder(
+            BorderFactory.createLineBorder(new Color(226, 232, 240)),
+            BorderFactory.createEmptyBorder(10, 10, 10, 10)
+        ));
+        billPreview.setText("Search and select a client to preview their bill...");
+        
+        JScrollPane scrollBill = new JScrollPane(billPreview);
+        scrollBill.setAlignmentX(Component.LEFT_ALIGNMENT);
+        scrollBill.setMaximumSize(new Dimension(Integer.MAX_VALUE, 120));
+
+        JLabel amountLbl = new JLabel("Amount Due (KSh)");
+        amountLbl.setFont(new Font("Segoe UI", Font.PLAIN, 14)); 
+        amountLbl.setForeground(textMuted);
+        amountLbl.setAlignmentX(Component.LEFT_ALIGNMENT);
+        
+        amountPaid = new JTextField("0.00");
+        amountPaid.setEditable(false); 
+        styleTextField(amountPaid);
+        amountPaid.setBackground(new Color(241, 245, 249)); // The amount is calculated from the database balance.
+        amountPaid.setFont(new Font("Segoe UI", Font.BOLD, 16));
+        amountPaid.setAlignmentX(Component.LEFT_ALIGNMENT);
+        amountPaid.setPreferredSize(new Dimension(0, 45)); 
+        amountPaid.setMaximumSize(new Dimension(Integer.MAX_VALUE, 45));
+
+        recordBtn = new JButton("Record Payment");
+        recordBtn.setFont(new Font("Segoe UI", Font.BOLD, 15));
+        recordBtn.setForeground(Color.WHITE);
+        recordBtn.setFocusPainted(false);
+        recordBtn.setBorderPainted(false);
+        recordBtn.setAlignmentX(Component.LEFT_ALIGNMENT);
+        recordBtn.setEnabled(false);
+        recordBtn.setPreferredSize(new Dimension(0, 45)); 
+        recordBtn.setMaximumSize(new Dimension(Integer.MAX_VALUE, 45));
+        applyHoverEffect(recordBtn, textDark, new Color(30, 41, 59)); // Slate 800 Hover
+
+        // Assemble Left Card
+        paymentPanel.add(processTitle);
+        paymentPanel.add(Box.createVerticalStrut(20));
+        paymentPanel.add(searchLbl);
+        paymentPanel.add(searchArea);
+        paymentPanel.add(Box.createVerticalStrut(5));
+        paymentPanel.add(suggestionLabel);
+        paymentPanel.add(Box.createVerticalStrut(20));
+        paymentPanel.add(scrollBill);
+        paymentPanel.add(Box.createVerticalStrut(20));
+        paymentPanel.add(amountLbl);
+        paymentPanel.add(amountPaid);
+        paymentPanel.add(Box.createVerticalStrut(20));
+        paymentPanel.add(recordBtn);
+        paymentPanel.add(Box.createVerticalGlue()); 
+
+        // --- 4. RIGHT CARD: UPGRADE CALCULATOR ---
+        JPanel upgradePanel = new JPanel();
+        upgradePanel.setLayout(new BoxLayout(upgradePanel, BoxLayout.Y_AXIS));
+        upgradePanel.setBackground(upgradeCard);
+        upgradePanel.setBorder(BorderFactory.createEmptyBorder(30, 30, 30, 30));
+        upgradePanel.setPreferredSize(new Dimension(400, 0)); 
+
+        JLabel upgradeLabel = new JLabel("Upgrade Calculator");
+        upgradeLabel.setFont(new Font("Segoe UI", Font.BOLD, 18));
+        upgradeLabel.setForeground(Color.WHITE);
+        upgradeLabel.setAlignmentX(Component.LEFT_ALIGNMENT);
+
+        JLabel helperText = new JLabel("Institutions upgrading bandwidth get a 10% discount on the new rate.");
+        helperText.setFont(new Font("Segoe UI", Font.PLAIN, 12)); 
+        helperText.setForeground(new Color(204, 251, 241)); // Teal 100
+        helperText.setAlignmentX(Component.LEFT_ALIGNMENT);
+
+        JLabel newBandwidthLbl = new JLabel("New Bandwidth Tier");
+        newBandwidthLbl.setFont(new Font("Segoe UI", Font.PLAIN, 14));
+        newBandwidthLbl.setForeground(Color.WHITE);
+        newBandwidthLbl.setAlignmentX(Component.LEFT_ALIGNMENT);
+        
+        String[] bandwidthTier = {
+            "Select Tier",
+            "10 MBPS (Standard: Ksh 2,000)",
+            "20 MBPS (Standard: Ksh 3,500)",
+            "25 MBPS (Standard: Ksh 4,000)",
+            "50 MBPS (Standard: Ksh 7,000)"
+        };
+        bandwidthCombo = new JComboBox<>(bandwidthTier);
+        bandwidthCombo.setFont(new Font("Segoe UI", Font.PLAIN, 14));
+        bandwidthCombo.setAlignmentX(Component.LEFT_ALIGNMENT);
+        bandwidthCombo.setPreferredSize(new Dimension(0, 45)); 
+        bandwidthCombo.setMaximumSize(new Dimension(Integer.MAX_VALUE, 45));
+        bandwidthCombo.setBackground(new Color(17, 94, 89)); // Teal 800
+        bandwidthCombo.setForeground(Color.WHITE);
+
+        JLabel discountedLbl = new JLabel("Discounted Monthly Cost:");
+        discountedLbl.setFont(new Font("Segoe UI", Font.PLAIN, 14));
+        discountedLbl.setForeground(Color.WHITE);
+        discountedLbl.setAlignmentX(Component.LEFT_ALIGNMENT);
+        
+        discountDisplay = new JLabel("KSh 0.00");
+        discountDisplay.setFont(new Font("Segoe UI", Font.BOLD, 36)); 
+        discountDisplay.setForeground(Color.WHITE);
+        discountDisplay.setAlignmentX(Component.LEFT_ALIGNMENT);
+
+        JButton upgradeBtn = new JButton("Apply Upgrade");
+        upgradeBtn.setFont(new Font("Segoe UI", Font.BOLD, 15));
+        upgradeBtn.setForeground(upgradeCard);
+        upgradeBtn.setFocusPainted(false);
+        upgradeBtn.setBorderPainted(false);
+        upgradeBtn.setAlignmentX(Component.LEFT_ALIGNMENT);
+        upgradeBtn.setPreferredSize(new Dimension(0, 45));
+        upgradeBtn.setMaximumSize(new Dimension(Integer.MAX_VALUE, 45));
+        applyHoverEffect(upgradeBtn, Color.WHITE, new Color(241, 245, 249)); // Slate 100 hover
+
+        // Assemble Right Card
+        upgradePanel.add(upgradeLabel);
+        upgradePanel.add(Box.createVerticalStrut(15));
+        upgradePanel.add(helperText);
+        upgradePanel.add(Box.createVerticalStrut(25));
+        upgradePanel.add(newBandwidthLbl);
+        upgradePanel.add(bandwidthCombo);
+        upgradePanel.add(Box.createVerticalStrut(25));
+        upgradePanel.add(discountedLbl);
+        upgradePanel.add(discountDisplay);
+        upgradePanel.add(Box.createVerticalStrut(30));
+        upgradePanel.add(upgradeBtn);
+        upgradePanel.add(Box.createVerticalGlue()); 
+
+        // --- 5. FINAL ASSEMBLY ---
+        JPanel topCardsContainer = new JPanel(new BorderLayout(20, 0));
+        topCardsContainer.setBackground(bgApp);
+        topCardsContainer.add(paymentPanel, BorderLayout.CENTER);
+        topCardsContainer.add(upgradePanel, BorderLayout.EAST);
+
+        contentPanel.add(topCardsContainer, BorderLayout.NORTH);
+        add(titlePanel, BorderLayout.NORTH);
+        add(contentPanel, BorderLayout.CENTER);
+
+        // --- 6. LOGIC & ACTION LISTENERS ---
+
+        searchArea.getDocument().addDocumentListener(new DocumentListener(){
+            // Refreshes search results when text is inserted into the search field.
+            public void insertUpdate(DocumentEvent e) { doSearch(); }
+            // Refreshes search results when text is removed from the search field.
+            public void removeUpdate(DocumentEvent e) { doSearch(); }
+            // Refreshes search results when the search field document changes.
+            public void changedUpdate(DocumentEvent e) { doSearch(); }
+
+            // Searches for the institution in the billing search field and refreshes the displayed match.
+            private void doSearch() {
+                String text = searchArea.getText().trim();
+                if (text.length() > 2) {
+                    InstitutionDAO dao = new InstitutionDAO();
+                    String[] result = dao.searchInstitutionByName(text);
+                    if (result != null) {
+                        suggestionLabel.setText("Click to select: " + result[1]);
+                        suggestionLabel.putClientProperty("inst_id", result[0]); 
+                        suggestionLabel.putClientProperty("inst_name", result[1]); 
+                        // Retain the selected tier so the upgrade check can reject downgrades.
+                        suggestionLabel.putClientProperty("current_bw", result[2]); 
+                    } else {
+                        suggestionLabel.setText("No matches found..");
+                        suggestionLabel.putClientProperty("inst_id", null);
+                    }
+                } else {
+                    suggestionLabel.setText("Start typing to search...");
+                    suggestionLabel.putClientProperty("inst_id", null);
+                }
+            }
+        });
+
+        suggestionLabel.addMouseListener(new MouseAdapter(){
+            @Override
+            // Responds to a click on the selected billing result.
+            public void mouseClicked(MouseEvent e) {
+                if (suggestionLabel.getClientProperty("inst_id") != null) {
+                    int instId = Integer.parseInt((String) suggestionLabel.getClientProperty("inst_id"));
+                    String name = (String) suggestionLabel.getClientProperty("inst_name");
+                    
+                    searchArea.setText(name);
+                    suggestionLabel.setText("Selected! Fetching billing details...");
+                    
+                    PaymentDAO payDao = new PaymentDAO();
+                    String[] billingDetails = payDao.getClientBillingDetails(instId);
+                    
+                    if (billingDetails != null) {
+                        String status = billingDetails[0];
+                        double monthly = Double.parseDouble(billingDetails[1]);
+                        double fine = Double.parseDouble(billingDetails[2]);
+                        double recon = Double.parseDouble(billingDetails[3]);
+                        boolean billDue = Boolean.parseBoolean(billingDetails[4]);
+                        boolean canPay = !"ACTIVE".equals(status) || billDue;
+                        double totalDue = monthly + fine + recon;
+                        suggestionLabel.putClientProperty("selected_status", status);
+                        
+                        if (status.equals("DISCONNECTED") || status.equals("OVERDUE")) {
+                            currentPaymentType = "Overdue/Reconnection";
+                        } else {
+                            currentPaymentType = "Monthly Bill";
+                        }
+                        
+                        StringBuilder preview = new StringBuilder();
+                        preview.append("--- CURRENT BILLING STATUS: ").append(status).append(" ---\n");
+                        preview.append(String.format("Base Monthly Cost:  KSh %,.2f\n", monthly));
+                        
+                        if (fine > 0) preview.append(String.format("Overdue Fine (15%%): KSh %,.2f\n", fine));
+                        if (recon > 0) preview.append(String.format("Reconnection Fee:   KSh %,.2f\n", recon));
+                        
+                        preview.append("--------------------------------------\n");
+                        if (canPay) {
+                            preview.append(String.format("TOTAL AMOUNT DUE:   KSh %,.2f", totalDue));
+                        } else {
+                            preview.append("No monthly payment is due yet. The current month is already paid.");
+                            totalDue = 0.0;
+                        }
+                        
+                        billPreview.setText(preview.toString());
+                        amountPaid.setText(String.valueOf(totalDue));
+                        recordBtn.setEnabled(canPay);
+                        suggestionLabel.setText(canPay ? "Ready for payment processing." : "Current billing period already paid.");
+                    }
+                }
+            }
+        });
+
+        recordBtn.addActionListener(e -> {
+            String instIdStr = (String) suggestionLabel.getClientProperty("inst_id");
+            if (instIdStr == null || instIdStr.isEmpty()) {
+                JOptionPane.showMessageDialog(this, "Please search and select a client first.", "Missing Info", JOptionPane.WARNING_MESSAGE);
+                return;
+            }
+            
+            int institutionId = Integer.parseInt(instIdStr);
+            double amount = Double.parseDouble(amountPaid.getText());
+
+            PaymentDAO payDao = new PaymentDAO();
+            boolean success = payDao.processPayment(institutionId, currentPaymentType, amount);
+
+            if (success) {
+                String clientName = (String) suggestionLabel.getClientProperty("inst_name");
+                JOptionPane.showMessageDialog(this, "KSh " + amount + " payment successfully recorded!\n" + clientName + " is now Active.");
+                resetBillingForm();
+                if (onDataChanged != null) onDataChanged.run();
+            } else {
+                JOptionPane.showMessageDialog(this, "Payment was rejected. Verify the full amount due and database connection.", "Payment Not Recorded", JOptionPane.ERROR_MESSAGE);
+            }
+        });
+
+        bandwidthCombo.addActionListener(e -> {
+            int selection = bandwidthCombo.getSelectedIndex();
+            
+            if (selection == 1) currentSelectedBandwidth = 10;
+            else if (selection == 2) currentSelectedBandwidth = 20;
+            else if (selection == 3) currentSelectedBandwidth = 25;
+            else if (selection == 4) currentSelectedBandwidth = 50;
+            else currentSelectedBandwidth = 0;
+
+            if (currentSelectedBandwidth > 0) {
+                currentDiscountedCost = BillingManager.calculateUpgradeCost(currentSelectedBandwidth);
+                discountDisplay.setText(String.format("KSh %,.2f", currentDiscountedCost));
+            } else {
+                currentDiscountedCost = 0.0;
+                discountDisplay.setText("KSh 0.00");
+            }
+        });
+
+        // The selected tier must be higher than the institution's current tier.
+        upgradeBtn.addActionListener(e -> {
+            String instIdStr = (String) suggestionLabel.getClientProperty("inst_id");
+            String currentBwStr = (String) suggestionLabel.getClientProperty("current_bw");
+            String selectedStatus = (String) suggestionLabel.getClientProperty("selected_status");
+            
+            if (instIdStr == null || instIdStr.isEmpty()) {
+                JOptionPane.showMessageDialog(this, "Please search and select a client from the left panel first to apply the upgrade.", "Select Client", JOptionPane.WARNING_MESSAGE);
+                return;
+            }
+            
+            if (currentSelectedBandwidth == 0) {
+                JOptionPane.showMessageDialog(this, "Please select a new bandwidth tier.", "Notice", JOptionPane.WARNING_MESSAGE);
+                return;
+            }
+
+            if (!"ACTIVE".equals(selectedStatus)) {
+                JOptionPane.showMessageDialog(this, "Only active clients can upgrade bandwidth. Clear the outstanding balance first.", "Client Not Active", JOptionPane.WARNING_MESSAGE);
+                return;
+            }
+
+            // The DAO repeats this check while holding the subscription row lock.
+            int currentBw = Integer.parseInt(currentBwStr);
+            if (currentSelectedBandwidth <= currentBw) {
+                JOptionPane.showMessageDialog(this, "Invalid Selection: You can only UPGRADE to a higher tier.\nThis client's current tier is " + currentBw + " MBPS.", "Downgrade Prohibited", JOptionPane.ERROR_MESSAGE);
+                return;
+            }
+            
+            int institutionId = Integer.parseInt(instIdStr);
+            PaymentDAO payDao = new PaymentDAO();
+            
+            boolean success = payDao.upgradeBandwidth(institutionId, currentSelectedBandwidth, currentDiscountedCost, currentDiscountedCost);
+            
+            if (success) {
+                String clientName = (String) suggestionLabel.getClientProperty("inst_name");
+                JOptionPane.showMessageDialog(this, "Upgrade Successful!\n" + clientName + " upgraded to " + currentSelectedBandwidth + " MBPS.");
+                resetBillingForm();
+                if (onDataChanged != null) onDataChanged.run();
+            } else {
+                JOptionPane.showMessageDialog(this, "Database error. Could not apply upgrade.", "Error", JOptionPane.ERROR_MESSAGE);
+            }
+        });
+    }
+
+    // Text field and button styling.
+    
+    // Applies the shared visual style to this interface component.
+    private void styleTextField(JTextField field) {
+        field.setBackground(new Color(248, 250, 252));
+        field.setForeground(new Color(15, 23, 42));
+        field.setBorder(BorderFactory.createCompoundBorder(
+            BorderFactory.createLineBorder(new Color(226, 232, 240), 1),
+            BorderFactory.createEmptyBorder(8, 12, 8, 12)
+        ));
+    }
+
+    // Applies the shared visual style to this interface component.
+    private void applyHoverEffect(JButton btn, Color defaultColor, Color hoverColor) {
+        btn.setBackground(defaultColor);
+        btn.setCursor(new Cursor(Cursor.HAND_CURSOR)); 
+        
+        btn.addMouseListener(new java.awt.event.MouseAdapter() {
+            // Changes the component appearance while the pointer is over it.
+            public void mouseEntered(java.awt.event.MouseEvent evt) {
+                btn.setBackground(hoverColor);
+            }
+            // Restores the component appearance after the pointer leaves it.
+            public void mouseExited(java.awt.event.MouseEvent evt) {
+                btn.setBackground(defaultColor); 
+            }
+        });
+    }
+
+    // Clears old search and billing values before another account is handled.
+    private void resetBillingForm() {
+        searchArea.setText("");
+        recordBtn.setEnabled(false);
+        amountPaid.setText("0.00");
+        billPreview.setText("Search and select a client to preview their bill...");
+        suggestionLabel.setText("Start typing to search...");
+        suggestionLabel.putClientProperty("inst_id", null);
+        suggestionLabel.putClientProperty("inst_name", null);
+        suggestionLabel.putClientProperty("current_bw", null);
+        suggestionLabel.putClientProperty("selected_status", null);
+        bandwidthCombo.setSelectedIndex(0);
+        discountDisplay.setText("KSh 0.00");
+        currentPaymentType = "Monthly Bill";
+        currentSelectedBandwidth = 0;
+        currentDiscountedCost = 0.0;
+    }
+
+    // Stores a callback that the parent window can run after account data changes.
+    public void setOnDataChanged(Runnable listener) {
+        this.onDataChanged = listener;
+    }
+}
+
+==============================================================================================================
+FILE: src/com/azani/ui/Panels/HomePanel.java
+==============================================================================================================
+package com.azani.ui.Panels;
+
+import com.azani.dao.InstitutionDAO;
+
+import javax.swing.*;
+import javax.swing.table.DefaultTableCellRenderer;
+import javax.swing.table.DefaultTableModel;
+import javax.swing.table.JTableHeader;
+import java.awt.*;
+import java.awt.event.ComponentAdapter;
+import java.awt.event.ComponentEvent;
+import java.util.Vector;
+import java.util.List;
+import java.awt.geom.Arc2D;
+import java.awt.geom.Ellipse2D;
+
+
+/** Builds the dashboard cards, charts, recent-account list, and data refresh. */
+public class HomePanel extends JPanel {
+    
+    // Dashboard colors.
+    private final Color bgApp = new Color(248, 250, 252);         // Slate 50
+    private final Color cardSurface = Color.WHITE;                // Clean White
+    private final Color textDark = new Color(15, 23, 42);         // Slate 900
+    private final Color textMuted = new Color(100, 116, 139);     // Slate 500
+    private final Color borderLight = new Color(216, 230, 230);   // Slate 200
+    private final Color primaryAccent = new Color(14, 165, 233);  // Sky Blue 500
+    private final Color successGreen = new Color(16, 185, 129);   // Emerald 500
+    private final Color warningOrange = new Color(245, 158, 11);  // Amber 500
+    private final Color dangerRed = new Color(239, 68, 68);       // Red 500
+    private final Color purpleAccent = new Color(139, 92, 246);   // Violet 500
+
+    private JLabel totalInstitutionsLbl;
+    private JLabel monthlyRevLbl;
+    private JLabel activeDefaultersLbl;
+    private JLabel pendingDisconnectsLbl;
+    private JTable recentTable;
+    private DefaultTableModel tableModel;
+    private JLabel lifetimeRevLbl;
+    private MonthlyRevenueChart monthlyRevenueChart;
+    private InstitutionStatusChart institutionStatusChart;
+    private SwingWorker<DashboardData, Void> dashboardWorker;
+    private boolean dashboardRefreshPending;
+
+    // Stores the constructor inputs in this new HomePanel object.
+    public HomePanel() {
+        setLayout(new BorderLayout());
+        setBackground(bgApp);
+
+        // ---------------------------------------------------------
+        // 1. TOP MASTER PANEL (Holds the Header and the Cards)
+        // ---------------------------------------------------------
+        JPanel topMasterPanel = new JPanel(new BorderLayout());
+        topMasterPanel.setBackground(bgApp);
+
+        // --- Header Section ---
+        JPanel dashPanel = new JPanel(new FlowLayout(FlowLayout.LEFT, 20, 15));
+        dashPanel.setBackground(cardSurface);
+
+        JLabel dashText = new JLabel("Dashboard Overview");
+        dashText.setFont(new Font("Segoe UI", Font.BOLD, 22));
+        dashText.setForeground(textDark);
+        
+        try {
+            // Load the icon as a classpath resource so packaged builds can find it.
+            ImageIcon dashboardIcon = new ImageIcon(getClass().getResource("/com/azani/ui/icons/layout.png"));
+            dashText.setIcon(dashboardIcon);
+            dashText.setIconTextGap(15);
+        } catch (Exception e) {
+            System.out.println("Icon missing: layout.png");
+        }
+        
+        dashPanel.add(dashText);
+        topMasterPanel.add(dashPanel, BorderLayout.NORTH); 
+
+        // --- Cards Section ---
+        JPanel cardsWrapper = new JPanel(new FlowLayout(FlowLayout.LEFT, 20, 20));
+        cardsWrapper.setBackground(bgApp);
+
+        JPanel cardGrid = new JPanel(new GridLayout(1, 5, 15, 0));
+        cardGrid.setBackground(bgApp);
+
+        totalInstitutionsLbl = new JLabel("0");
+        monthlyRevLbl = new JLabel("KSh 0");
+        lifetimeRevLbl = new JLabel("KSh 0");
+        activeDefaultersLbl = new JLabel("0");
+        pendingDisconnectsLbl = new JLabel("0");
+
+        // Each summary card uses an icon stored with the application resources.
+        cardGrid.add(createSummaryCard("Active Institutions", totalInstitutionsLbl, "/com/azani/ui/icons/university.png", primaryAccent));
+        cardGrid.add(createSummaryCard("Monthly Revenue", monthlyRevLbl, "/com/azani/ui/icons/monthlyRev.png", successGreen));
+        cardGrid.add(createSummaryCard("Lifetime Revenue", lifetimeRevLbl, "/com/azani/ui/icons/monthlyRev.png", purpleAccent));
+        cardGrid.add(createSummaryCard("Active Defaulters", activeDefaultersLbl, "/com/azani/ui/icons/user.png", warningOrange));
+        cardGrid.add(createSummaryCard("Pending Disconnects", pendingDisconnectsLbl, "/com/azani/ui/icons/disconnected.png", dangerRed));
+
+        cardsWrapper.add(cardGrid);
+        topMasterPanel.add(cardsWrapper, BorderLayout.CENTER); 
+
+        add(topMasterPanel, BorderLayout.NORTH);
+
+        // --- CHARTS SECTION ---
+        JPanel chartsPanel = new JPanel(new GridLayout(1, 2, 16, 0));
+        chartsPanel.setBackground(bgApp);
+        chartsPanel.setBorder(BorderFactory.createEmptyBorder(0, 20, 14, 20));
+        monthlyRevenueChart = new MonthlyRevenueChart();
+        institutionStatusChart = new InstitutionStatusChart();
+        chartsPanel.add(createChartCard("Payments Received (Last 6 Months)", monthlyRevenueChart));
+        chartsPanel.add(createChartCard("Institutions by Status", institutionStatusChart));
+
+        JPanel dashboardContent = new JPanel(new BorderLayout());
+        dashboardContent.setBackground(bgApp);
+        dashboardContent.add(chartsPanel, BorderLayout.NORTH);
+
+        // ---------------------------------------------------------
+        // 2. TABLE SECTION 
+        // ---------------------------------------------------------
+        JPanel titlePanel = new JPanel(new BorderLayout());
+        titlePanel.setBorder(BorderFactory.createEmptyBorder(5, 5, 15, 5)); 
+        titlePanel.setBackground(cardSurface);
+
+        JLabel titleLabel = new JLabel("Active Institutions");
+        titleLabel.setFont(new Font("Segoe UI", Font.BOLD, 18));
+        titleLabel.setForeground(textDark);
+
+        JLabel viewLabel = new JLabel("View All");
+        viewLabel.setFont(new Font("Segoe UI", Font.BOLD, 13));
+        viewLabel.setForeground(primaryAccent);
+        viewLabel.setCursor(new Cursor(Cursor.HAND_CURSOR));
+
+        titlePanel.add(titleLabel, BorderLayout.WEST);
+        titlePanel.add(viewLabel, BorderLayout.EAST);
+
+        JPanel tablePanel = new JPanel(new BorderLayout());
+        tablePanel.setBackground(cardSurface);
+        tablePanel.setBorder(BorderFactory.createCompoundBorder(
+            BorderFactory.createEmptyBorder(20, 20, 20, 20), 
+            BorderFactory.createEmptyBorder(10, 10, 10, 10)  
+        ));
+
+        String[] columnNames = {"Index", "Institution Name", "Type", "Bandwidth", "Status"};
+        
+        tableModel = new DefaultTableModel(columnNames, 0) {
+            @Override 
+            // Returns false so dashboard table cells cannot be edited by the user.
+            public boolean isCellEditable(int row, int column) {
+                return false; 
+            }
+        };
+        
+        recentTable = new JTable(tableModel);
+        recentTable.setFont(new Font("Segoe UI", Font.PLAIN, 14));
+        recentTable.setForeground(textDark);
+        recentTable.setRowHeight(45);
+        recentTable.setShowVerticalLines(false);
+        recentTable.setShowHorizontalLines(true);
+        recentTable.setGridColor(borderLight); 
+        recentTable.setIntercellSpacing(new Dimension(0, 0)); 
+        
+        recentTable.setRowSelectionAllowed(false);
+        recentTable.setColumnSelectionAllowed(false);
+        recentTable.setCellSelectionEnabled(false);
+        recentTable.setFocusable(false);
+        
+        // --- CUSTOM STATUS CELL RENDERER ---
+        // Dynamically changes text color based on connection status
+        recentTable.getColumnModel().getColumn(4).setCellRenderer(new DefaultTableCellRenderer() {
+            @Override
+            // Creates the visual component Swing uses to display one table cell.
+            public Component getTableCellRendererComponent(JTable table, Object value, boolean isSelected, boolean hasFocus, int row, int column) {
+                Component c = super.getTableCellRendererComponent(table, value, isSelected, hasFocus, row, column);
+                String status = (String) value;
+                setFont(new Font("Segoe UI", Font.BOLD, 13));
+                
+                if ("ACTIVE".equalsIgnoreCase(status)) {
+                    setForeground(successGreen);
+                } else if ("OVERDUE".equalsIgnoreCase(status)) {
+                    setForeground(warningOrange);
+                } else if ("DISCONNECTED".equalsIgnoreCase(status)) {
+                    setForeground(dangerRed);
+                } else {
+                    setForeground(textMuted);
+                }
+                return c;
+            }
+        });
+        
+        JTableHeader header = recentTable.getTableHeader();
+        header.setReorderingAllowed(false); 
+        header.setBackground(cardSurface);
+        header.setForeground(textMuted);
+        header.setFont(new Font("Segoe UI", Font.BOLD, 13));
+        header.setPreferredSize(new Dimension(0, 45));
+        header.setBorder(BorderFactory.createMatteBorder(0, 0, 2, 0, borderLight));
+
+        JScrollPane sp = new JScrollPane(recentTable);
+        sp.setBorder(BorderFactory.createEmptyBorder()); 
+        recentTable.setFillsViewportHeight(true);
+        sp.getViewport().setBackground(cardSurface);
+
+        tablePanel.add(titlePanel, BorderLayout.NORTH);
+        tablePanel.add(sp, BorderLayout.CENTER);
+
+        dashboardContent.add(tablePanel, BorderLayout.CENTER);
+        add(dashboardContent, BorderLayout.CENTER);
+        
+        loadRealData();
+        
+        this.addComponentListener(new ComponentAdapter() {
+            @Override
+            // Refreshes dashboard data when the dashboard becomes visible.
+            public void componentShown(ComponentEvent e) {
+                loadRealData();
+            }
+        });
+    }
+
+    // Builds one dashboard card with a title, value, icon, and accent color.
+    private JPanel createSummaryCard(String title, JLabel valueLabel, String iconPath, Color accentColor) {
+        JPanel card = new JPanel(new BorderLayout());
+        card.setBackground(cardSurface);
+        
+        // Adds a bold colored accent strip to the left side of the card
+        card.setBorder(BorderFactory.createCompoundBorder(
+            BorderFactory.createMatteBorder(4, 4, 4, 4, accentColor),
+            BorderFactory.createEmptyBorder(20, 20, 20, 20)
+        ));
+
+        JPanel textPanel = new JPanel(new GridLayout(2, 1, 0, 5));
+        textPanel.setBackground(cardSurface);
+        
+        JLabel lblTitle = new JLabel(title);
+        lblTitle.setForeground(textMuted); 
+        lblTitle.setFont(new Font("Segoe UI", Font.BOLD, 12));
+        
+        valueLabel.setForeground(textDark); 
+        valueLabel.setFont(new Font("Segoe UI", Font.BOLD, 26));
+        
+        textPanel.add(lblTitle);
+        textPanel.add(valueLabel);
+
+        try {
+            // Load the card icon from the application's resources.
+            ImageIcon icon = new ImageIcon(getClass().getResource(iconPath));
+            JLabel lblIcon = new JLabel(icon);
+            lblIcon.setBorder(BorderFactory.createEmptyBorder(0, 0, 0, 15)); 
+            card.add(lblIcon, BorderLayout.WEST);
+        } catch (Exception e) {
+            System.out.println("Icon missing: " + iconPath);
+        }
+
+        card.add(textPanel, BorderLayout.CENTER);
+
+        return card;
+    }
+
+    // Places a chart in a titled dashboard card and returns the panel.
+    private JPanel createChartCard(String title, JPanel chart) {
+        JPanel card = new JPanel(new BorderLayout(0, 6));
+        card.setBackground(cardSurface);
+        card.setBorder(BorderFactory.createCompoundBorder(
+            BorderFactory.createLineBorder(borderLight),
+            BorderFactory.createEmptyBorder(10, 14, 8, 14)
+        ));
+        JLabel heading = new JLabel(title);
+        heading.setFont(new Font("Segoe UI", Font.BOLD, 14));
+        heading.setForeground(textDark);
+        card.add(heading, BorderLayout.NORTH);
+        chart.setPreferredSize(new Dimension(300, 170));
+        card.add(chart, BorderLayout.CENTER);
+        return card;
+    }
+    // Loads dashboard values in the background and updates the screen when the query finishes.
+    public void loadRealData() {
+        if (dashboardWorker != null && !dashboardWorker.isDone()) {
+            dashboardRefreshPending = true;
+            return;
+        }
+
+        tableModel.setRowCount(0);
+        monthlyRevLbl.setText("Loading...");
+        lifetimeRevLbl.setText("Loading...");
+        totalInstitutionsLbl.setText("...");
+        activeDefaultersLbl.setText("...");
+        pendingDisconnectsLbl.setText("...");
+
+        SwingWorker<DashboardData, Void> worker = new SwingWorker<>() {
+            @Override
+            // Runs slow database work away from Swing UI thread.
+            protected DashboardData doInBackground() throws Exception {
+                // Keep JDBC work off the event dispatch thread.
+                InstitutionDAO dao = new InstitutionDAO();
+                dao.runAutomatedBillingEngine();
+
+                int activeCount = dao.getStatusCount("ACTIVE");
+                double revenue = dao.getMonthlyRevenue();
+                int defaulters = dao.getStatusCount("OVERDUE");
+                int disconnected = dao.getStatusCount("DISCONNECTED");
+                double lifetimeRev = dao.getTotalLifetimeRevenue();
+                List<Object[]> revenueHistory = dao.getMonthlyRevenueHistory();
+
+                Vector<Object[]> rows = new Vector<>(dao.getRecentRegistrations());
+
+                return new DashboardData(activeCount, revenue, defaulters, disconnected, lifetimeRev, rows, revenueHistory);
+            }
+
+            @Override
+            // Reads the finished background result and updates Swing components on the UI thread.
+            protected void done() {
+                try {
+                    DashboardData data = get();
+
+                    totalInstitutionsLbl.setText(String.valueOf(data.activeCount));
+                    monthlyRevLbl.setText(String.format("KSh %,.0f", data.revenue));
+                    activeDefaultersLbl.setText(String.valueOf(data.defaulters));
+                    pendingDisconnectsLbl.setText(String.valueOf(data.disconnected));
+                    lifetimeRevLbl.setText(String.format("KSh %,.0f", data.lifetimeRev));
+
+                    for (Object[] row : data.rows) {
+                        tableModel.addRow(row);
+                    }
+                    monthlyRevenueChart.setData(data.revenueHistory);
+                    institutionStatusChart.setCounts(data.activeCount, data.defaulters, data.disconnected);
+
+                } catch (Exception e) {
+                    System.err.println("Error loading dashboard data: " + e.getMessage());
+                } finally {
+                    dashboardWorker = null;
+                    if (dashboardRefreshPending) {
+                        dashboardRefreshPending = false;
+                        loadRealData();
+                    }
+                }
+            }
+        };
+
+        dashboardWorker = worker;
+        worker.execute();
+    }
+
+    /** Bundles one dashboard refresh so the event thread can update all views together. */
+    private static class DashboardData {
+        int activeCount;
+        double revenue;
+        int defaulters;
+        int disconnected;
+        double lifetimeRev;
+        Vector<Object[]> rows;
+        List<Object[]> revenueHistory;
+
+        // Performs the DashboardData task using the supplied values.
+        public DashboardData(int activeCount, double revenue, int defaulters, int disconnected, double lifetimeRev, Vector<Object[]> rows, List<Object[]> revenueHistory) {
+            this.activeCount = activeCount;
+            this.revenue = revenue;
+            this.defaulters = defaulters;
+            this.disconnected = disconnected;
+            this.lifetimeRev = lifetimeRev;
+            this.rows = rows;
+            this.revenueHistory = revenueHistory;
+        }
+    }
+
+    private final class MonthlyRevenueChart extends JPanel {
+        private List<Object[]> data = List.of();
+
+        MonthlyRevenueChart() { setOpaque(false); }
+
+        void setData(List<Object[]> data) {
+            this.data = data;
+            repaint();
+        }
+
+        @Override protected void paintComponent(Graphics graphics) {
+            super.paintComponent(graphics);
+            Graphics2D g = (Graphics2D) graphics.create();
+            g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+            int left = 48, right = 10, top = 8, bottom = 28;
+            int chartWidth = getWidth() - left - right;
+            int chartHeight = getHeight() - top - bottom;
+            if (chartWidth <= 0 || chartHeight <= 0) { g.dispose(); return; }
+            if (data.isEmpty()) {
+                drawEmptyMessage(g, "No payment history available");
+                g.dispose();
+                return;
+            }
+            double max = 0;
+            for (Object[] point : data) max = Math.max(max, ((Number) point[1]).doubleValue());
+            if (max <= 0) max = 1;
+            g.setFont(new Font("Segoe UI", Font.PLAIN, 10));
+            for (int tick = 0; tick <= 3; tick++) {
+                int y = top + chartHeight - tick * chartHeight / 3;
+                g.setColor(borderLight);
+                g.drawLine(left, y, left + chartWidth, y);
+                g.setColor(textMuted);
+                g.drawString(String.format("%.0f", max * tick / 3), 0, y + 4);
+            }
+            int slot = chartWidth / data.size();
+            int barWidth = Math.max(8, Math.min(34, slot - 12));
+            for (int i = 0; i < data.size(); i++) {
+                Object[] point = data.get(i);
+                double value = ((Number) point[1]).doubleValue();
+                int height = (int) Math.round(chartHeight * value / max);
+                int x = left + i * slot + (slot - barWidth) / 2;
+                int y = top + chartHeight - height;
+                g.setColor(primaryAccent);
+                g.fillRoundRect(x, y, barWidth, height, 6, 6);
+                g.setColor(textMuted);
+                String label = String.valueOf(point[0]);
+                FontMetrics fm = g.getFontMetrics();
+                g.drawString(label, x + (barWidth - fm.stringWidth(label)) / 2, top + chartHeight + 16);
+            }
+            g.dispose();
+        }
+    }
+
+    private final class InstitutionStatusChart extends JPanel {
+        private final String[] labels = {"Active", "Overdue", "Disconnected"};
+        private final Color[] colors = {successGreen, warningOrange, dangerRed};
+        private int[] counts = {0, 0, 0};
+
+        InstitutionStatusChart() { setOpaque(false); }
+
+        void setCounts(int active, int overdue, int disconnected) {
+            counts = new int[]{active, overdue, disconnected};
+            repaint();
+        }
+
+        @Override protected void paintComponent(Graphics graphics) {
+            super.paintComponent(graphics);
+            Graphics2D g = (Graphics2D) graphics.create();
+            g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+            int total = counts[0] + counts[1] + counts[2];
+            if (total == 0) {
+                drawEmptyMessage(g, "No institution status data");
+                g.dispose();
+                return;
+            }
+            int diameter = Math.min(125, getHeight() - 16);
+            int x = 8, y = (getHeight() - diameter) / 2;
+            double start = 0;
+            for (int i = 0; i < counts.length; i++) {
+                if (counts[i] == 0) continue;
+                double extent = 360.0 * counts[i] / total;
+                g.setColor(colors[i]);
+                g.fill(new Arc2D.Double(x, y, diameter, diameter, start, extent, Arc2D.PIE));
+                start += extent;
+            }
+            int legendX = x + diameter + 18;
+            int legendY = Math.max(25, (getHeight() - 3 * 25) / 2);
+            g.setFont(new Font("Segoe UI", Font.PLAIN, 12));
+            for (int i = 0; i < counts.length; i++) {
+                int yy = legendY + i * 25;
+                g.setColor(colors[i]);
+                g.fill(new Ellipse2D.Double(legendX, yy - 9, 10, 10));
+                g.setColor(textDark);
+                g.drawString(labels[i] + "  " + counts[i], legendX + 16, yy);
+            }
+            g.dispose();
+        }
+    }
+
+    // Draws a message in the chart area when there is no data to display.
+    private void drawEmptyMessage(Graphics2D g, String message) {
+        g.setColor(textMuted);
+        g.setFont(new Font("Segoe UI", Font.PLAIN, 12));
+        FontMetrics fm = g.getFontMetrics();
+        g.drawString(message, Math.max(0, (getWidth() - fm.stringWidth(message)) / 2), getHeight() / 2);
+    }
+}
+
+==============================================================================================================
+FILE: src/com/azani/ui/Panels/RegisterPanel.java
+==============================================================================================================
+package com.azani.ui.Panels;
+
+import com.azani.dao.InstitutionDAO;
+import com.azani.service.BillingManager;
+
+import javax.swing.*;
+import java.awt.*;
+import java.awt.event.ItemEvent;
+
+/** Builds the institution registration form and its charge preview. */
+public class RegisterPanel extends JPanel {
+    
+    // Shared colors for the registration form.
+    private final Color bgApp = new Color(248, 250, 252);         // Slate 50
+    private final Color cardSurface = Color.WHITE;                // Clean White
+    private final Color textDark = new Color(15, 23, 42);         // Slate 900
+    private final Color textMuted = new Color(100, 116, 139);     // Slate 500
+    private final Color borderLight = new Color(226, 232, 240);   // Slate 200
+    private final Color primaryAccent = new Color(14, 165, 233);  // Sky Blue 500
+    private final Color successGreen = new Color(16, 185, 129);   // Emerald 500
+    private final Color dangerRed = new Color(220, 53, 69);       // Red 500
+
+    // UI Components
+    private JTextField instName, contactName, phoneNumber, contactEmail, pcsField, lanNodesField;
+    private JComboBox<String> comboBox, bandwidthBox;
+    private JCheckBox requirements;
+    private JLabel errorLabel;
+    private JTextArea billDisplay;
+    private JPanel hardwarePanel; // Hidden when the institution already meets infrastructure requirements.
+    
+    // Variables to hold calculated costs
+    private double currentInstallFee = 0.0;
+    private double currentHardwareFee = 0.0;
+    private int currentBandwidth = 0;
+    private boolean isBillCalculated = false;
+    private String calculatedInputSignature;
+    private Runnable onDataChanged;
+
+    // Stores the constructor inputs in this new RegisterPanel object.
+    public RegisterPanel() {
+        setLayout(new BorderLayout());
+        setBackground(bgApp); 
+
+        // --- TITLE PANEL ---
+        JPanel titlePanel = new JPanel(new BorderLayout());
+        titlePanel.setBackground(cardSurface);
+        titlePanel.setBorder(BorderFactory.createEmptyBorder(15, 20, 15, 20));
+        
+        JLabel titleLabel = new JLabel("Registration");
+        titleLabel.setFont(new Font("Segoe UI", Font.BOLD, 18));
+        titleLabel.setForeground(textDark);
+        titlePanel.add(titleLabel, BorderLayout.WEST);
+
+        // --- REGISTRATION FORM ---
+        JPanel registrationPanel = new JPanel();
+        registrationPanel.setLayout(new BoxLayout(registrationPanel, BoxLayout.Y_AXIS));
+        registrationPanel.setBackground(cardSurface);
+        
+        JPanel cardWrapper = new JPanel(new BorderLayout());
+        cardWrapper.setBorder(BorderFactory.createEmptyBorder(20, 20, 20, 20));
+        cardWrapper.setBackground(bgApp);
+        cardWrapper.add(registrationPanel, BorderLayout.CENTER);
+
+        JPanel mainContentWrapper = new JPanel(new BorderLayout());
+        mainContentWrapper.setBackground(bgApp);
+        mainContentWrapper.add(cardWrapper, BorderLayout.NORTH);
+
+        // --- HEADER & ERROR LABEL ---
+        JLabel institutionLabel = new JLabel("New Institution Onboarding");
+        institutionLabel.setFont(new Font("Segoe UI", Font.BOLD, 22));
+        institutionLabel.setForeground(textDark);
+        institutionLabel.setBorder(BorderFactory.createEmptyBorder(0, 0, 5, 0));
+        institutionLabel.setAlignmentX(Component.LEFT_ALIGNMENT); 
+        
+        errorLabel = new JLabel(" ");
+        errorLabel.setForeground(dangerRed);
+        errorLabel.setFont(new Font("Segoe UI", Font.BOLD, 13));
+        errorLabel.setBorder(BorderFactory.createEmptyBorder(0, 0, 15, 0));
+        errorLabel.setAlignmentX(Component.LEFT_ALIGNMENT); 
+
+        JLabel institution = new JLabel("1. INSTITUTION & CONTACT DETAILS");
+        institution.setForeground(primaryAccent); 
+        institution.setFont(new Font("Segoe UI", Font.BOLD, 13));
+        institution.setBorder(BorderFactory.createEmptyBorder(0, 0, 15, 0));
+        institution.setAlignmentX(Component.LEFT_ALIGNMENT); 
+
+        registrationPanel.add(institutionLabel);
+        registrationPanel.add(errorLabel);
+        registrationPanel.add(institution);
+        
+        // --- SECTION 1: GRID INPUTS ---
+        JPanel onboardPanel = new JPanel(new GridLayout(3, 2, 25, 20));
+        onboardPanel.setBackground(cardSurface);
+        onboardPanel.setMaximumSize(new Dimension(Integer.MAX_VALUE, 220)); 
+        onboardPanel.setAlignmentX(Component.LEFT_ALIGNMENT); 
+
+        instName = new JTextField();
+        styleTextField(instName);
+        
+        String[] instType = {"Select", "Primary School", "Junior School", "Senior School", "College"};
+        comboBox = new JComboBox<>(instType);
+        styleComboBox(comboBox);
+        
+        contactName = new JTextField();
+        styleTextField(contactName);
+        
+        phoneNumber = new JTextField();
+        styleTextField(phoneNumber);
+        
+        contactEmail = new JTextField();
+        styleTextField(contactEmail);
+
+        onboardPanel.add(createInputGroup("Institution Name", instName));
+        onboardPanel.add(createInputGroup("Institution Type", comboBox));
+        onboardPanel.add(createInputGroup("Contact Person Name", contactName));
+        onboardPanel.add(createInputGroup("Contact Phone", phoneNumber));
+        onboardPanel.add(createInputGroup("Contact Email", contactEmail));
+
+        registrationPanel.add(onboardPanel);
+        registrationPanel.add(Box.createVerticalStrut(30)); 
+
+        // --- SECTION 2: INFRASTRUCTURE ---
+        JLabel services = new JLabel("2. INFRASTRUCTURE & SERVICES");
+        services.setForeground(primaryAccent);
+        services.setFont(new Font("Segoe UI", Font.BOLD, 13));
+        services.setBorder(BorderFactory.createEmptyBorder(0, 0, 15, 0));
+        services.setAlignmentX(Component.LEFT_ALIGNMENT); 
+        registrationPanel.add(services);
+
+        JPanel infrastructure = new JPanel(new GridLayout(1, 2, 25, 0));
+        infrastructure.setBackground(cardSurface);
+        infrastructure.setMaximumSize(new Dimension(Integer.MAX_VALUE, 65));
+        infrastructure.setAlignmentX(Component.LEFT_ALIGNMENT); 
+
+        String[] bandwidth = {"4 MBPS", "10 MBPS", "20 MBPS", "25 MBPS", "50 MBPS"};
+        bandwidthBox = new JComboBox<>(bandwidth);
+        styleComboBox(bandwidthBox);
+
+        requirements = new JCheckBox("Institution meets connectivity requirements (Pays KSh 10k fee)");
+        requirements.setBackground(cardSurface);
+        requirements.setFont(new Font("Segoe UI", Font.PLAIN, 14));
+        requirements.setForeground(textDark);
+        requirements.setFocusPainted(false);
+        requirements.setCursor(new Cursor(Cursor.HAND_CURSOR));
+
+        infrastructure.add(createInputGroup("Desired Bandwidth", bandwidthBox));
+        
+        // Wrap checkbox to align properly
+        JPanel checkWrapper = new JPanel(new BorderLayout());
+        checkWrapper.setBackground(cardSurface);
+        checkWrapper.setBorder(BorderFactory.createEmptyBorder(25, 0, 0, 0));
+        checkWrapper.add(requirements, BorderLayout.CENTER);
+        infrastructure.add(checkWrapper); 
+        
+        registrationPanel.add(infrastructure);
+        registrationPanel.add(Box.createVerticalStrut(20)); 
+
+        // --- HARDWARE SECTION (Dynamic) ---
+        hardwarePanel = new JPanel();
+        hardwarePanel.setLayout(new BoxLayout(hardwarePanel, BoxLayout.Y_AXIS));
+        hardwarePanel.setBackground(bgApp); 
+        hardwarePanel.setBorder(BorderFactory.createCompoundBorder(
+            BorderFactory.createLineBorder(borderLight, 1),
+            BorderFactory.createEmptyBorder(20, 20, 20, 20)
+        ));
+        hardwarePanel.setAlignmentX(Component.LEFT_ALIGNMENT);
+        hardwarePanel.setMaximumSize(new Dimension(Integer.MAX_VALUE, 130)); 
+
+        JLabel hardwareLabel = new JLabel("Hardware required (Connectivity requirements not met):");
+        hardwareLabel.setFont(new Font("Segoe UI", Font.BOLD, 13));
+        hardwareLabel.setForeground(textDark);
+        hardwareLabel.setBorder(BorderFactory.createEmptyBorder(0, 0, 15, 0));
+        hardwareLabel.setAlignmentX(Component.LEFT_ALIGNMENT);
+        hardwarePanel.add(hardwareLabel);
+
+        JPanel hardwareGrid = new JPanel(new GridLayout(1, 2, 25, 0));
+        hardwareGrid.setBackground(bgApp);
+        hardwareGrid.setAlignmentX(Component.LEFT_ALIGNMENT);
+        
+        pcsField = new JTextField("0");
+        styleTextField(pcsField);
+        pcsField.setBackground(Color.WHITE);
+        
+        lanNodesField = new JTextField("0");
+        styleTextField(lanNodesField);
+        lanNodesField.setBackground(Color.WHITE);
+        
+        hardwareGrid.add(createInputGroup("Number of PCs (KSh 40,000 each)", pcsField));
+        hardwareGrid.add(createInputGroup("LAN Nodes needed (0 or 2–100)", lanNodesField));
+        hardwarePanel.add(hardwareGrid);
+
+        registrationPanel.add(hardwarePanel);
+        registrationPanel.add(Box.createVerticalStrut(25)); 
+
+        // --- DYNAMIC VISIBILITY LOGIC ---
+        requirements.addItemListener(e -> {
+            boolean isReady = (e.getStateChange() == ItemEvent.SELECTED);
+            hardwarePanel.setVisible(!isReady);
+            if (isReady) {
+                pcsField.setText("0");
+                lanNodesField.setText("0");
+            }
+            revalidate();
+            repaint();
+        });
+        
+        // --- BILL DISPLAY SECTION ---
+        billDisplay = new JTextArea(7, 40);
+        billDisplay.setEditable(false);
+        billDisplay.setBackground(bgApp);
+        billDisplay.setForeground(textDark);
+        billDisplay.setFont(new Font("Monospaced", Font.PLAIN, 14));
+        billDisplay.setBorder(BorderFactory.createCompoundBorder(
+            BorderFactory.createLineBorder(borderLight),
+            BorderFactory.createEmptyBorder(15, 15, 15, 15)
+        ));
+        billDisplay.setText("Click 'Calculate Bill' to preview expected charges here...");
+        
+        JScrollPane scrollBill = new JScrollPane(billDisplay);
+        scrollBill.setAlignmentX(Component.LEFT_ALIGNMENT);
+        scrollBill.setMaximumSize(new Dimension(Integer.MAX_VALUE, 160));
+        registrationPanel.add(scrollBill);
+        registrationPanel.add(Box.createVerticalStrut(25));
+
+        // --- BUTTONS SECTION ---
+        JPanel buttonPanel = new JPanel(new FlowLayout(FlowLayout.RIGHT, 15, 0));
+        buttonPanel.setBackground(cardSurface);
+        buttonPanel.setAlignmentX(Component.LEFT_ALIGNMENT);
+        buttonPanel.setMaximumSize(new Dimension(Integer.MAX_VALUE, 45)); 
+
+        JButton calcBtn = new JButton("Calculate Bill");
+        calcBtn.setFont(new Font("Segoe UI", Font.BOLD, 14));
+        calcBtn.setPreferredSize(new Dimension(160, 40));
+        calcBtn.setBorderPainted(false);
+        applyHoverEffect(calcBtn, primaryAccent, new Color(2, 132, 199)); // Slate hover
+
+        JButton submitBtn = new JButton("Confirm Registration");
+        submitBtn.setFont(new Font("Segoe UI", Font.BOLD, 14));
+        submitBtn.setPreferredSize(new Dimension(200, 40));
+        submitBtn.setBorderPainted(false);
+        applyHoverEffect(submitBtn, successGreen, new Color(4, 120, 87)); // Emerald hover
+
+        buttonPanel.add(calcBtn);
+        buttonPanel.add(submitBtn);
+        
+        registrationPanel.add(buttonPanel);
+
+        add(titlePanel, BorderLayout.NORTH);
+        add(mainContentWrapper, BorderLayout.CENTER); 
+
+        // --- ACTION LISTENERS ---
+        calcBtn.addActionListener(e -> {
+            if (!validateInputs()) return;
+            calculateAndDisplayBill();
+            isBillCalculated = true;
+        });
+
+        submitBtn.addActionListener(e -> {
+            if (!validateInputs()) return;
+            
+            if (!isBillCalculated || !inputSignature().equals(calculatedInputSignature)) {
+                errorLabel.setText("Please calculate the bill again after changing any registration details.");
+                return;
+            }
+
+            String name = instName.getText().trim().toUpperCase();
+            String cEmail = contactEmail.getText().trim().toLowerCase();
+            InstitutionDAO dao = new InstitutionDAO();
+            
+            if (dao.isNameTaken(name)) {
+                errorLabel.setText("An institution with this name is already registered!");
+                return;
+            }
+            if (dao.isEmailTaken(cEmail)) {
+                errorLabel.setText("The email " + cEmail + " is already used by another client!");
+                return;
+            }
+
+            String category = comboBox.getSelectedItem().toString();
+            String cName = contactName.getText().trim();
+            String cPhone = phoneNumber.getText().trim();
+            boolean ready = requirements.isSelected();
+            int pcCount = ready ? 0 : Integer.parseInt(pcsField.getText().trim());
+            int lanNodes = ready ? 0 : Integer.parseInt(lanNodesField.getText().trim());
+
+            boolean success = dao.registerInstitution(name, category, cName, cPhone, cEmail, currentBandwidth, ready, pcCount, lanNodes);
+
+            if (success) {
+                JOptionPane.showMessageDialog(this, "Registration successful! Initial fees recorded.");
+                clearForm();
+                if (onDataChanged != null) onDataChanged.run();
+            } else {
+                errorLabel.setText("Registration failed. Check database connection.");
+            }
+        });
+    }
+
+    // --- HELPER METHODS ---
+
+    // Applies the shared visual style to this interface component.
+    private void styleTextField(JTextField field) {
+        field.setBackground(bgApp);
+        field.setForeground(textDark);
+        field.setFont(new Font("Segoe UI", Font.PLAIN, 14));
+        field.setBorder(BorderFactory.createCompoundBorder(
+            BorderFactory.createLineBorder(borderLight, 1),
+            BorderFactory.createEmptyBorder(8, 12, 8, 12)
+        ));
+    }
+    
+    // Applies the shared visual style to this interface component.
+    private void styleComboBox(JComboBox<String> box) {
+        box.setBackground(bgApp);
+        box.setForeground(textDark);
+        box.setFont(new Font("Segoe UI", Font.PLAIN, 14));
+        box.setCursor(new Cursor(Cursor.HAND_CURSOR));
+    }
+
+    // Applies the shared visual style to this interface component.
+    private void applyHoverEffect(JButton btn, Color defaultColor, Color hoverColor) {
+        btn.setBackground(defaultColor);
+        btn.setForeground(Color.WHITE);
+        btn.setFocusPainted(false);
+        btn.setCursor(new Cursor(Cursor.HAND_CURSOR)); 
+        
+        btn.addMouseListener(new java.awt.event.MouseAdapter() {
+            // Changes the component appearance while the pointer is over it.
+            public void mouseEntered(java.awt.event.MouseEvent evt) {
+                btn.setBackground(hoverColor);
+            }
+            // Restores the component appearance after the pointer leaves it.
+            public void mouseExited(java.awt.event.MouseEvent evt) {
+                btn.setBackground(defaultColor); 
+            }
+        });
+    }
+
+    // Places a label and its input component together as one form row.
+    private JPanel createInputGroup(String labelText, JComponent inputComponent) {
+        JPanel group = new JPanel(new BorderLayout(0, 8)); 
+        group.setOpaque(false); 
+        
+        JLabel label = new JLabel(labelText);
+        label.setForeground(textMuted); 
+        label.setFont(new Font("Segoe UI", Font.BOLD, 12));
+        
+        inputComponent.setPreferredSize(new Dimension(inputComponent.getPreferredSize().width, 42));
+
+        group.add(label, BorderLayout.NORTH);
+        group.add(inputComponent, BorderLayout.CENTER);
+        
+        return group;
+    }
+    
+    // Checks registration fields and shows a message if an entered value is invalid.
+    private boolean validateInputs() {
+        errorLabel.setText(" "); 
+        
+        if (instName.getText().trim().isEmpty() || contactName.getText().trim().isEmpty() || 
+            phoneNumber.getText().trim().isEmpty() || contactEmail.getText().trim().isEmpty() || 
+            comboBox.getSelectedIndex() == 0) {
+            errorLabel.setText("Please fill in all required fields and select an Institution Type.");
+            return false;
+        }
+
+        if (!com.azani.service.ValidationService.isValidEmail(contactEmail.getText().trim())) {
+            errorLabel.setText("Please enter a valid email address.");
+            return false;
+        }
+
+        if (!com.azani.service.ValidationService.isValidPhoneNumber(phoneNumber.getText().trim())) {
+            errorLabel.setText("Phone number must be exactly 10 digits starting with 07 or 01.");
+            return false;
+        }
+
+        if (!requirements.isSelected()) {
+            if (!com.azani.service.ValidationService.isNonNegativeInteger(pcsField.getText())) {
+                errorLabel.setText("PC count must be a whole number greater than or equal to zero.");
+                return false;
+            }
+            if (!com.azani.service.ValidationService.isValidLanNodeCount(lanNodesField.getText())) {
+                errorLabel.setText("LAN nodes must be 0 or a whole number from 2 to 100.");
+                return false;
+            }
+        }
+        
+        return true;
+    }
+
+    // Builds a string from current form values to detect whether the form has changed.
+    private String inputSignature() {
+        return instName.getText().trim() + "|" + comboBox.getSelectedIndex() + "|" + contactName.getText().trim()
+                + "|" + phoneNumber.getText().trim() + "|" + contactEmail.getText().trim() + "|"
+                + bandwidthBox.getSelectedIndex() + "|" + requirements.isSelected() + "|"
+                + pcsField.getText().trim() + "|" + lanNodesField.getText().trim();
+    }
+
+    // Calculates registration charges and displays the total in the form.
+    private void calculateAndDisplayBill() {
+        String bwText = bandwidthBox.getSelectedItem().toString();
+        currentBandwidth = Integer.parseInt(bwText.split(" ")[0]);
+        
+        double regFee = BillingManager.REGISTRATION_FEE;
+        double monthlyCost = BillingManager.getMonthlyBandwidthCost(currentBandwidth);
+        
+        currentInstallFee = 0.0;
+        currentHardwareFee = 0.0;
+
+        if (requirements.isSelected()) {
+            currentInstallFee = BillingManager.INSTALLATION_FEE_READY;
+        } else {
+            int pcCount = Integer.parseInt(pcsField.getText().trim());
+            int lanNodes = Integer.parseInt(lanNodesField.getText().trim());
+            currentHardwareFee = BillingManager.calculateHardwareCost(pcCount, lanNodes);
+        }
+
+        double totalInitial = regFee + currentInstallFee + currentHardwareFee + monthlyCost;
+
+        StringBuilder bill = new StringBuilder();
+        bill.append("--- REGISTRATION BILL PREVIEW ---\n");
+        bill.append(String.format("Registration Fee:      KSh %,.2f\n", regFee));
+        bill.append(String.format("1st Month Bandwidth:   KSh %,.2f\n", monthlyCost));
+        if (currentInstallFee > 0) {
+            bill.append(String.format("Installation Fee:      KSh %,.2f\n", currentInstallFee));
+        }
+        if (currentHardwareFee > 0) {
+            bill.append(String.format("PC and LAN Fees:       KSh %,.2f\n", currentHardwareFee));
+        }
+        bill.append("---------------------------------\n");
+        bill.append(String.format("TOTAL DUE TODAY:       KSh %,.2f", totalInitial));
+        
+        billDisplay.setText(bill.toString());
+        calculatedInputSignature = inputSignature();
+    }
+
+    // Resets registration fields and the charge preview for another entry.
+    private void clearForm() {
+        instName.setText("");
+        comboBox.setSelectedIndex(0);
+        contactName.setText("");
+        phoneNumber.setText("");
+        contactEmail.setText("");
+        pcsField.setText("0");
+        lanNodesField.setText("0");
+        requirements.setSelected(false);
+        bandwidthBox.setSelectedIndex(0);
+        billDisplay.setText("Click 'Calculate Bill' to preview expected charges here...");
+        errorLabel.setText(" ");
+        isBillCalculated = false;
+        calculatedInputSignature = null;
+        
+        // Reset dynamic panel
+        hardwarePanel.setVisible(true);
+    }
+
+    // Stores a callback that the parent window can run after account data changes.
+    public void setOnDataChanged(Runnable listener) {
+        this.onDataChanged = listener;
+    }
+}
+
+==============================================================================================================
+FILE: src/com/azani/ui/Panels/ReportsPanel.java
+==============================================================================================================
+package com.azani.ui.Panels;
+
+import com.azani.dao.InstitutionDAO;
+import javax.swing.*;
+import javax.swing.table.DefaultTableCellRenderer;
+import javax.swing.table.DefaultTableModel;
+import javax.swing.table.JTableHeader;
+import java.awt.*;
+import java.util.List;
+
+/** Builds the report tables, category-charge chart, and disconnected-account actions. */
+public class ReportsPanel extends JPanel {
+
+    // Shared colors for report panels and charts.
+    private final Color bgApp = new Color(248, 250, 252);         // Slate 50
+    private final Color cardSurface = Color.WHITE;                // Clean White
+    private final Color textDark = new Color(15, 23, 42);         // Slate 900
+    private final Color textMuted = new Color(100, 116, 139);     // Slate 500
+    private final Color borderLight = new Color(226, 232, 240);   // Slate 200
+    private final Color primaryAccent = new Color(14, 165, 233);  // Sky Blue 500
+    private final Color dangerRed = new Color(239, 68, 68);       // Red 500
+
+    private DefaultTableModel defaultersModel, disconnectedModel, infraModel, revenueModel, contactsModel, institutionChargesModel;
+    private JTable disconnectedTable;
+    private JLabel reportStatusLabel;
+    private SwingWorker<ReportData, Void> reportWorker;
+    private CategoryChargesChart categoryChargesChart;
+
+    // Stores the constructor inputs in this new ReportsPanel object.
+    public ReportsPanel() {
+        setLayout(new BorderLayout(0, 20)); 
+        setBackground(bgApp);
+        setBorder(BorderFactory.createEmptyBorder(20, 20, 20, 20)); 
+
+        // --- 1. HEAD PANEL ---
+        JPanel titlePanel = new JPanel(new BorderLayout());
+        titlePanel.setBackground(cardSurface);
+        titlePanel.setBorder(BorderFactory.createEmptyBorder(15, 20, 15, 20));
+        
+        JLabel title = new JLabel("Reports & Analytics");
+        title.setFont(new Font("Segoe UI", Font.BOLD, 22));
+        title.setForeground(textDark);
+        titlePanel.add(title, BorderLayout.WEST);
+
+        reportStatusLabel = new JLabel(" ");
+        reportStatusLabel.setForeground(textMuted);
+        titlePanel.add(reportStatusLabel, BorderLayout.CENTER);
+
+        JButton refreshBtn = new JButton("Refresh Data");
+        refreshBtn.setFont(new Font("Segoe UI", Font.BOLD, 14));
+        refreshBtn.setPreferredSize(new Dimension(140, 40));
+        refreshBtn.setBorderPainted(false);
+        applyHoverEffect(refreshBtn, primaryAccent, new Color(2, 132, 199)); // Sky to Light Blue
+        refreshBtn.addActionListener(e -> loadReportData());
+        titlePanel.add(refreshBtn, BorderLayout.EAST);
+
+        // --- 2. MAIN CONTENT PANEL ---
+        JPanel mainPanel = new JPanel(new BorderLayout());
+        mainPanel.setBackground(bgApp);
+
+        // --- 3. TAB BUTTONS ---
+        JPanel topSec = new JPanel(new FlowLayout(FlowLayout.LEFT, 20, 10));
+        topSec.setBackground(bgApp);
+        topSec.setBorder(BorderFactory.createEmptyBorder(0, 0, 10, 0));
+        
+        JButton defaultersBtn = new JButton("Defaulters");
+        JButton disconnectedBtn = new JButton("Disconnected");
+        JButton infraBtn = new JButton("Infrastructure");
+        JButton revenueBtn = new JButton("Category Revenue");
+        revenueBtn.setText("Category Charges");
+        JButton contactsBtn = new JButton("Registered Institutions");
+        JButton institutionChargesBtn = new JButton("Institution Services");
+        
+        JButton[] tabs = {defaultersBtn, disconnectedBtn, infraBtn, revenueBtn, contactsBtn, institutionChargesBtn};
+        for (JButton btn : tabs) {
+            styleTabButton(btn);
+            topSec.add(btn);
+        }
+        setActiveTab(tabs, defaultersBtn); // Set initial active tab
+
+        // --- 4. CARDS PANEL ---
+        CardLayout cardLayout = new CardLayout();
+        JPanel cardsPanel = new JPanel(cardLayout);
+        cardsPanel.setBackground(cardSurface);
+        cardsPanel.setBorder(BorderFactory.createCompoundBorder(
+            BorderFactory.createLineBorder(borderLight, 1),
+            BorderFactory.createEmptyBorder(10, 10, 10, 10)
+        ));
+
+        defaultersModel = new DefaultTableModel(new String[]{"ID", "Institution Name", "Category", "Monthly Bill", "Fine Surcharged"}, 0);
+        cardsPanel.add(createTablePanel(defaultersModel, null), "DEFAULTERS");
+
+        disconnectedModel = new DefaultTableModel(new String[]{"ID", "Institution Name", "Category", "Monthly", "Fine", "Reconnection", "Total Due"}, 0);
+        disconnectedTable = new JTable(disconnectedModel);
+        styleTable(disconnectedTable);
+        disconnectedTable.setRowSelectionAllowed(true); 
+        disconnectedTable.setSelectionBackground(new Color(241, 245, 249)); // Subtle selection color
+        
+        JPanel discPage = new JPanel(new BorderLayout());
+        discPage.setBackground(cardSurface);
+        discPage.add(new JScrollPane(disconnectedTable), BorderLayout.CENTER);
+        
+        JButton deleteBtn = new JButton("Permanently Delete Selected Client");
+        deleteBtn.setFont(new Font("Segoe UI", Font.BOLD, 14));
+        deleteBtn.setPreferredSize(new Dimension(280, 40));
+        deleteBtn.setBorderPainted(false);
+        applyHoverEffect(deleteBtn, dangerRed, new Color(185, 28, 28)); // Dark red hover
+        deleteBtn.addActionListener(e -> deleteDisconnectedClient());
+        
+        JPanel btnWrapper = new JPanel(new FlowLayout(FlowLayout.RIGHT));
+        btnWrapper.setBackground(cardSurface);
+        btnWrapper.setBorder(BorderFactory.createEmptyBorder(15, 0, 0, 0));
+        btnWrapper.add(deleteBtn);
+        discPage.add(btnWrapper, BorderLayout.SOUTH);
+        cardsPanel.add(discPage, "DISCONNECTED");
+
+        infraModel = new DefaultTableModel(new String[]{"ID", "Institution", "Category", "Ready", "PCs", "LAN Nodes", "PC Cost", "LAN Cost", "Legacy Hardware", "Installation", "Total Infrastructure Cost"}, 0);
+        cardsPanel.add(createTablePanel(infraModel, null), "INFRA");
+
+        revenueModel = new DefaultTableModel(new String[]{"Category", "Monthly Charges", "Overdue Fines", "Reconnection Fees", "Total Due"}, 0);
+        categoryChargesChart = new CategoryChargesChart();
+        JPanel revenuePage = new JPanel(new BorderLayout(0, 8));
+        revenuePage.setBackground(cardSurface);
+        JSplitPane revenueSplit = new JSplitPane(JSplitPane.VERTICAL_SPLIT,
+            categoryChargesChart, createTablePanel(revenueModel, null));
+        revenueSplit.setResizeWeight(0.45);
+        revenueSplit.setDividerSize(6);
+        revenueSplit.setBorder(null);
+        revenueSplit.setContinuousLayout(true);
+        revenuePage.add(revenueSplit, BorderLayout.CENTER);
+        cardsPanel.add(revenuePage, "REVENUE");
+
+        contactsModel = new DefaultTableModel(new String[]{"ID", "Institution", "Category", "Contact Person", "Phone", "Email", "Registered", "Bandwidth", "Monthly Cost", "Status"}, 0);
+        cardsPanel.add(createTablePanel(contactsModel, null), "CONTACTS");
+
+        institutionChargesModel = new DefaultTableModel(new String[]{"ID", "Institution", "Category", "Registration Fees", "Installation Fees", "Computer Fees", "LAN Fees", "Monthly Payments Received", "Late Payments Received", "Upgrade Payments Received", "Current Monthly Charge", "Overdue Fine", "Reconnection Fee", "Total Current/Initial Charges"}, 0);
+        cardsPanel.add(createTablePanel(institutionChargesModel, null), "INSTITUTION_CHARGES");
+
+        // --- 5. TAB SWAPPING ---
+        defaultersBtn.addActionListener(e -> { cardLayout.show(cardsPanel, "DEFAULTERS"); setActiveTab(tabs, defaultersBtn); });
+        disconnectedBtn.addActionListener(e -> { cardLayout.show(cardsPanel, "DISCONNECTED"); setActiveTab(tabs, disconnectedBtn); });
+        infraBtn.addActionListener(e -> { cardLayout.show(cardsPanel, "INFRA"); setActiveTab(tabs, infraBtn); });
+        revenueBtn.addActionListener(e -> { cardLayout.show(cardsPanel, "REVENUE"); setActiveTab(tabs, revenueBtn); });
+        contactsBtn.addActionListener(e -> { cardLayout.show(cardsPanel, "CONTACTS"); setActiveTab(tabs, contactsBtn); });
+        institutionChargesBtn.addActionListener(e -> { cardLayout.show(cardsPanel, "INSTITUTION_CHARGES"); setActiveTab(tabs, institutionChargesBtn); });
+
+        mainPanel.add(topSec, BorderLayout.NORTH);
+        mainPanel.add(cardsPanel, BorderLayout.CENTER);
+        add(titlePanel, BorderLayout.NORTH);
+        add(mainPanel, BorderLayout.CENTER);
+
+        loadReportData();
+    }
+
+    // --- LOGIC & HELPERS ---
+    private void deleteDisconnectedClient() {
+        int row = disconnectedTable.getSelectedRow();
+        if (row == -1) {
+            JOptionPane.showMessageDialog(this, "Please select a disconnected client to delete.", "Warning", JOptionPane.WARNING_MESSAGE);
+            return;
+        }
+        String name = disconnectedModel.getValueAt(row, 1).toString();
+        int confirm = JOptionPane.showConfirmDialog(this, "Permanently delete " + name + "?", "Confirm Wipe", JOptionPane.YES_NO_OPTION);
+        
+        if (confirm == JOptionPane.YES_OPTION) {
+            reportStatusLabel.setText("Deleting " + name + "…");
+            new SwingWorker<Boolean, Void>() {
+                @Override
+                // Runs slow database work away from Swing UI thread.
+                protected Boolean doInBackground() {
+                    return new InstitutionDAO().deleteInstitution(name);
+                }
+
+                @Override
+                // Reads the finished background result and updates Swing components on the UI thread.
+                protected void done() {
+                    try {
+                        if (get()) {
+                            JOptionPane.showMessageDialog(ReportsPanel.this, name + " has been wiped from the system.");
+                            loadReportData();
+                        } else {
+                            reportStatusLabel.setText("Could not delete " + name);
+                        }
+                    } catch (Exception ex) {
+                        reportStatusLabel.setText("Delete failed: " + ex.getMessage());
+                    }
+                }
+            }.execute();
+        }
+    }
+
+    // Updates tab buttons so the selected report is visually highlighted.
+    private void setActiveTab(JButton[] allTabs, JButton active) {
+        for (JButton btn : allTabs) {
+            btn.setForeground(textMuted);
+            btn.setBorder(BorderFactory.createEmptyBorder(8, 16, 8, 16));
+        }
+        active.setForeground(primaryAccent);
+        active.setBorder(BorderFactory.createCompoundBorder(
+            BorderFactory.createMatteBorder(0, 0, 3, 0, primaryAccent),
+            BorderFactory.createEmptyBorder(8, 16, 5, 16)
+        ));
+    }
+
+    // Wraps a table in a scrollable panel and applies table styling when needed.
+    private JPanel createTablePanel(DefaultTableModel model, JTable customTable) {
+        JTable table = (customTable == null) ? new JTable(model) : customTable;
+        if (customTable == null) styleTable(table);
+        
+        JScrollPane scroll = new JScrollPane(table);
+        scroll.setBorder(BorderFactory.createEmptyBorder());
+        scroll.getViewport().setBackground(cardSurface);
+        
+        JPanel panel = new JPanel(new BorderLayout());
+        panel.setBackground(cardSurface);
+        panel.add(scroll, BorderLayout.CENTER);
+        return panel;
+    }
+
+    // Applies shared font, colors, cursor, and hover behavior to a report tab.
+    private void styleTabButton(JButton btn) {
+        btn.setFont(new Font("Segoe UI", Font.BOLD, 15));
+        btn.setForeground(textMuted);
+        btn.setBackground(bgApp);
+        btn.setBorderPainted(false);
+        btn.setFocusPainted(false);
+        btn.setContentAreaFilled(false); 
+        btn.setCursor(new Cursor(Cursor.HAND_CURSOR)); 
+        
+        btn.addMouseListener(new java.awt.event.MouseAdapter() {
+            // Changes the component appearance while the pointer is over it.
+            public void mouseEntered(java.awt.event.MouseEvent evt) {
+                if (btn.getForeground() != primaryAccent) {
+                    btn.setForeground(textDark);
+                }
+            }
+            // Restores the component appearance after the pointer leaves it.
+            public void mouseExited(java.awt.event.MouseEvent evt) {
+                if (btn.getForeground() != primaryAccent) {
+                    btn.setForeground(textMuted);
+                }
+            }
+        });
+    }
+
+    // Applies the shared visual style to this interface component.
+    private void applyHoverEffect(JButton btn, Color defaultColor, Color hoverColor) {
+        btn.setBackground(defaultColor);
+        btn.setForeground(Color.WHITE);
+        btn.setCursor(new Cursor(Cursor.HAND_CURSOR)); 
+        
+        btn.addMouseListener(new java.awt.event.MouseAdapter() {
+            // Changes the component appearance while the pointer is over it.
+            public void mouseEntered(java.awt.event.MouseEvent evt) {
+                btn.setBackground(hoverColor);
+            }
+            // Restores the component appearance after the pointer leaves it.
+            public void mouseExited(java.awt.event.MouseEvent evt) {
+                btn.setBackground(defaultColor); 
+            }
+        });
+    }
+
+    // Applies fonts, row heights, borders, cell padding, and selection behavior to a report table.
+    private void styleTable(JTable table) {
+        table.setFont(new Font("Segoe UI", Font.PLAIN, 14));
+        table.setForeground(textDark);
+        table.setRowHeight(45);
+        table.setShowVerticalLines(false);
+        table.setShowHorizontalLines(true);
+        table.setGridColor(borderLight); 
+        table.setIntercellSpacing(new Dimension(0, 0)); 
+        table.setRowSelectionAllowed(false);
+        table.setFillsViewportHeight(true);
+        table.setDefaultEditor(Object.class, null);
+        
+        // Padded Cell Renderer for all columns
+        DefaultTableCellRenderer paddedRenderer = new DefaultTableCellRenderer() {
+            @Override
+            // Creates the visual component Swing uses to display one table cell.
+            public Component getTableCellRendererComponent(JTable table, Object value, boolean isSelected, boolean hasFocus, int row, int column) {
+                Component c = super.getTableCellRendererComponent(table, value, isSelected, hasFocus, row, column);
+                ((JComponent) c).setBorder(BorderFactory.createEmptyBorder(0, 15, 0, 15));
+                return c;
+            }
+        };
+        
+        for (int i = 0; i < table.getColumnCount(); i++) {
+            table.getColumnModel().getColumn(i).setCellRenderer(paddedRenderer);
+        }
+        
+        JTableHeader header = table.getTableHeader();
+        header.setBackground(cardSurface);
+        header.setForeground(textMuted);
+        header.setFont(new Font("Segoe UI", Font.BOLD, 13));
+        header.setPreferredSize(new Dimension(0, 45));
+        header.setBorder(BorderFactory.createMatteBorder(0, 0, 2, 0, borderLight));
+        
+        // Pad the headers too
+        ((DefaultTableCellRenderer)header.getDefaultRenderer()).setHorizontalAlignment(JLabel.LEFT);
+    }
+
+    // Loads all report datasets in the background and refreshes the report tables when complete.
+    public void loadReportData() {
+        // Report queries use the remote database, so keep them off Swing's event thread.
+        if (reportWorker != null && !reportWorker.isDone()) return;
+
+        defaultersModel.setRowCount(0);
+        disconnectedModel.setRowCount(0);
+        infraModel.setRowCount(0);
+        revenueModel.setRowCount(0);
+        contactsModel.setRowCount(0);
+        institutionChargesModel.setRowCount(0);
+        
+        reportStatusLabel.setText("Loading reports…");
+        reportWorker = new SwingWorker<>() {
+            @Override
+            // Runs slow database work away from Swing UI thread.
+            protected ReportData doInBackground() {
+                InstitutionDAO dao = new InstitutionDAO();
+                return new ReportData(
+                    dao.getDefaultersReport(),
+                    dao.getDisconnectedReport(),
+                    dao.getInfrastructureReport(),
+                    dao.getCategoryRevenueReport(),
+                    dao.getContactsDirectory(),
+                    dao.getInstitutionChargesReport()
+                );
+            }
+
+            @Override
+            // Reads the finished background result and updates Swing components on the UI thread.
+            protected void done() {
+                try {
+                    populateReports(get());
+                    reportStatusLabel.setText("Reports updated");
+                } catch (Exception ex) {
+                    reportStatusLabel.setText("Could not load reports: " + ex.getMessage());
+                    System.err.println("Error loading reports: " + ex.getMessage());
+                }
+            }
+        };
+        reportWorker.execute();
+    }
+
+    // Copies query results into report table models and formats values for display.
+    private void populateReports(ReportData data) {
+        for (Object[] row : data.defaulters) {
+            defaultersModel.addRow(new Object[]{row[0], row[1], row[2], "KSh " + row[3], "KSh " + row[4]});
+        }
+        for (Object[] row : data.disconnected) {
+            disconnectedModel.addRow(new Object[]{row[0], row[1], row[2], currency(row[3]), currency(row[4]), currency(row[5]), currency(row[6])});
+        }
+        for (Object[] row : data.infrastructure) {
+            infraModel.addRow(new Object[]{row[0], row[1], row[2], row[3], row[4], row[5], currency(row[6]), currency(row[7]), currency(row[8]), currency(row[9]), currency(row[10])});
+        }
+        for (Object[] row : data.revenue) {
+            revenueModel.addRow(new Object[]{row[0], currency(row[1]), currency(row[2]), currency(row[3]), currency(row[4])});
+        }
+        categoryChargesChart.setData(data.revenue);
+        for (Object[] row : data.contacts) {
+            Object[] displayRow = row.clone();
+            displayRow[7] = row[7] == null || ((Number) row[7]).intValue() == 0 ? "Pending" : row[7] + " Mbps";
+            displayRow[8] = row[8] == null ? "—" : currency(row[8]);
+            contactsModel.addRow(displayRow);
+        }
+        for (Object[] row : data.institutionCharges) {
+            Object[] displayRow = row.clone();
+            for (int index = 3; index < displayRow.length; index++) displayRow[index] = currency(displayRow[index]);
+            institutionChargesModel.addRow(displayRow);
+        }
+    }
+
+    private static final class ReportData {
+        final List<Object[]> defaulters;
+        final List<Object[]> disconnected;
+        final List<Object[]> infrastructure;
+        final List<Object[]> revenue;
+        final List<Object[]> contacts;
+        final List<Object[]> institutionCharges;
+
+        ReportData(List<Object[]> defaulters, List<Object[]> disconnected,
+                   List<Object[]> infrastructure, List<Object[]> revenue,
+                   List<Object[]> contacts, List<Object[]> institutionCharges) {
+            this.defaulters = defaulters;
+            this.disconnected = disconnected;
+            this.infrastructure = infrastructure;
+            this.revenue = revenue;
+            this.contacts = contacts;
+            this.institutionCharges = institutionCharges;
+        }
+    }
+
+    /** Swing-only grouped bar chart for category monthly charges, fines, and reconnection fees. */
+    private final class CategoryChargesChart extends JPanel {
+        private final Color[] seriesColors = {
+            primaryAccent, new Color(245, 158, 11), new Color(139, 92, 246)
+        };
+        private final String[] seriesNames = {"Monthly", "Overdue fines", "Reconnection"};
+        private List<Object[]> rows = List.of();
+
+        CategoryChargesChart() {
+            setBackground(cardSurface);
+            setPreferredSize(new Dimension(500, 230));
+            setMinimumSize(new Dimension(300, 150));
+        }
+
+        void setData(List<Object[]> rows) {
+            this.rows = rows;
+            repaint();
+        }
+
+        @Override
+        // Draws the chart or other custom content whenever Swing repaints this panel.
+        protected void paintComponent(Graphics graphics) {
+            super.paintComponent(graphics);
+            Graphics2D g = (Graphics2D) graphics.create();
+            g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+            g.setFont(new Font("Segoe UI", Font.PLAIN, 11));
+
+            int legendX = 16;
+            for (int i = 0; i < seriesNames.length; i++) {
+                g.setColor(seriesColors[i]);
+                g.fillRoundRect(legendX, 10, 12, 12, 3, 3);
+                g.setColor(textMuted);
+                g.drawString(seriesNames[i], legendX + 17, 20);
+                legendX += 105;
+            }
+
+            if (rows.isEmpty()) {
+                g.setColor(textMuted);
+                g.drawString("No category charge data available", 16, 52);
+                g.dispose();
+                return;
+            }
+
+            int left = 58, right = 16, top = 38, bottom = 32;
+            int width = getWidth() - left - right;
+            int height = getHeight() - top - bottom;
+            if (width <= 0 || height <= 0) { g.dispose(); return; }
+
+            double max = 0;
+            for (Object[] row : rows) {
+                for (int i = 1; i <= 3; i++) {
+                    max = Math.max(max, ((Number) row[i]).doubleValue());
+                }
+            }
+            if (max <= 0) max = 1;
+
+            for (int tick = 0; tick <= 4; tick++) {
+                int y = top + height - tick * height / 4;
+                g.setColor(borderLight);
+                g.drawLine(left, y, left + width, y);
+                g.setColor(textMuted);
+                g.drawString(compactAmount(max * tick / 4), 4, y + 4);
+            }
+
+            int slot = width / rows.size();
+            int groupWidth = Math.min(72, Math.max(18, slot - 12));
+            int barWidth = Math.max(3, groupWidth / 3 - 2);
+            for (int category = 0; category < rows.size(); category++) {
+                Object[] row = rows.get(category);
+                int groupX = left + category * slot + (slot - groupWidth) / 2;
+                for (int series = 0; series < 3; series++) {
+                    double value = ((Number) row[series + 1]).doubleValue();
+                    int barHeight = (int) Math.round(height * value / max);
+                    int x = groupX + series * (barWidth + 2);
+                    int y = top + height - barHeight;
+                    g.setColor(seriesColors[series]);
+                    g.fillRoundRect(x, y, barWidth, barHeight, 4, 4);
+                }
+                g.setColor(textMuted);
+                String label = String.valueOf(row[0]);
+                if (label.length() > 12) label = label.substring(0, 11) + "…";
+                FontMetrics metrics = g.getFontMetrics();
+                g.drawString(label, left + category * slot + (slot - metrics.stringWidth(label)) / 2,
+                    top + height + 19);
+            }
+            g.dispose();
+        }
+
+        // Shortens large numeric chart labels so they fit in the available space.
+        private String compactAmount(double amount) {
+            if (amount >= 1_000_000) return String.format("%.1fM", amount / 1_000_000);
+            if (amount >= 1_000) return String.format("%.0fK", amount / 1_000);
+            return String.format("%.0f", amount);
+        }
+    }
+
+    // Formats a number as Kenyan shillings with commas and two decimal places.
+    private String currency(Object value) {
+        return String.format("KSh %,.2f", ((Number) value).doubleValue());
+    }
+}

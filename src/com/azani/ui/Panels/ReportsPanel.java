@@ -1,6 +1,8 @@
 package com.azani.ui.Panels;
 
 import com.azani.dao.InstitutionDAO;
+import com.azani.model.Institution;
+import com.azani.model.ServicePackage;
 import javax.swing.*;
 import javax.swing.table.DefaultTableCellRenderer;
 import javax.swing.table.DefaultTableModel;
@@ -8,6 +10,7 @@ import javax.swing.table.JTableHeader;
 import java.awt.*;
 import java.util.List;
 
+/** Builds the report tables, category-charge chart, and disconnected-account actions. */
 public class ReportsPanel extends JPanel {
 
     // Shared colors for report panels and charts.
@@ -25,6 +28,7 @@ public class ReportsPanel extends JPanel {
     private SwingWorker<ReportData, Void> reportWorker;
     private CategoryChargesChart categoryChargesChart;
 
+    // Stores the constructor inputs in this new ReportsPanel object.
     public ReportsPanel() {
         setLayout(new BorderLayout(0, 20)); 
         setBackground(bgApp);
@@ -164,11 +168,13 @@ public class ReportsPanel extends JPanel {
             reportStatusLabel.setText("Deleting " + name + "…");
             new SwingWorker<Boolean, Void>() {
                 @Override
+                // Runs slow database work away from Swing UI thread.
                 protected Boolean doInBackground() {
                     return new InstitutionDAO().deleteInstitution(name);
                 }
 
                 @Override
+                // Reads the finished background result and updates Swing components on the UI thread.
                 protected void done() {
                     try {
                         if (get()) {
@@ -185,6 +191,7 @@ public class ReportsPanel extends JPanel {
         }
     }
 
+    // Updates tab buttons so the selected report is visually highlighted.
     private void setActiveTab(JButton[] allTabs, JButton active) {
         for (JButton btn : allTabs) {
             btn.setForeground(textMuted);
@@ -197,6 +204,7 @@ public class ReportsPanel extends JPanel {
         ));
     }
 
+    // Wraps a table in a scrollable panel and applies table styling when needed.
     private JPanel createTablePanel(DefaultTableModel model, JTable customTable) {
         JTable table = (customTable == null) ? new JTable(model) : customTable;
         if (customTable == null) styleTable(table);
@@ -211,6 +219,7 @@ public class ReportsPanel extends JPanel {
         return panel;
     }
 
+    // Applies shared font, colors, cursor, and hover behavior to a report tab.
     private void styleTabButton(JButton btn) {
         btn.setFont(new Font("Segoe UI", Font.BOLD, 15));
         btn.setForeground(textMuted);
@@ -221,11 +230,13 @@ public class ReportsPanel extends JPanel {
         btn.setCursor(new Cursor(Cursor.HAND_CURSOR)); 
         
         btn.addMouseListener(new java.awt.event.MouseAdapter() {
+            // Changes the component appearance while the pointer is over it.
             public void mouseEntered(java.awt.event.MouseEvent evt) {
                 if (btn.getForeground() != primaryAccent) {
                     btn.setForeground(textDark);
                 }
             }
+            // Restores the component appearance after the pointer leaves it.
             public void mouseExited(java.awt.event.MouseEvent evt) {
                 if (btn.getForeground() != primaryAccent) {
                     btn.setForeground(textMuted);
@@ -234,21 +245,25 @@ public class ReportsPanel extends JPanel {
         });
     }
 
+    // Applies the shared visual style to this interface component.
     private void applyHoverEffect(JButton btn, Color defaultColor, Color hoverColor) {
         btn.setBackground(defaultColor);
         btn.setForeground(Color.WHITE);
         btn.setCursor(new Cursor(Cursor.HAND_CURSOR)); 
         
         btn.addMouseListener(new java.awt.event.MouseAdapter() {
+            // Changes the component appearance while the pointer is over it.
             public void mouseEntered(java.awt.event.MouseEvent evt) {
                 btn.setBackground(hoverColor);
             }
+            // Restores the component appearance after the pointer leaves it.
             public void mouseExited(java.awt.event.MouseEvent evt) {
                 btn.setBackground(defaultColor); 
             }
         });
     }
 
+    // Applies fonts, row heights, borders, cell padding, and selection behavior to a report table.
     private void styleTable(JTable table) {
         table.setFont(new Font("Segoe UI", Font.PLAIN, 14));
         table.setForeground(textDark);
@@ -264,6 +279,7 @@ public class ReportsPanel extends JPanel {
         // Padded Cell Renderer for all columns
         DefaultTableCellRenderer paddedRenderer = new DefaultTableCellRenderer() {
             @Override
+            // Creates the visual component Swing uses to display one table cell.
             public Component getTableCellRendererComponent(JTable table, Object value, boolean isSelected, boolean hasFocus, int row, int column) {
                 Component c = super.getTableCellRendererComponent(table, value, isSelected, hasFocus, row, column);
                 ((JComponent) c).setBorder(BorderFactory.createEmptyBorder(0, 15, 0, 15));
@@ -286,6 +302,7 @@ public class ReportsPanel extends JPanel {
         ((DefaultTableCellRenderer)header.getDefaultRenderer()).setHorizontalAlignment(JLabel.LEFT);
     }
 
+    // Loads all report datasets in the background and refreshes the report tables when complete.
     public void loadReportData() {
         // Report queries use the remote database, so keep them off Swing's event thread.
         if (reportWorker != null && !reportWorker.isDone()) return;
@@ -300,6 +317,7 @@ public class ReportsPanel extends JPanel {
         reportStatusLabel.setText("Loading reports…");
         reportWorker = new SwingWorker<>() {
             @Override
+            // Runs slow database work away from Swing UI thread.
             protected ReportData doInBackground() {
                 InstitutionDAO dao = new InstitutionDAO();
                 return new ReportData(
@@ -313,6 +331,7 @@ public class ReportsPanel extends JPanel {
             }
 
             @Override
+            // Reads the finished background result and updates Swing components on the UI thread.
             protected void done() {
                 try {
                     populateReports(get());
@@ -326,6 +345,7 @@ public class ReportsPanel extends JPanel {
         reportWorker.execute();
     }
 
+    // Copies query results into report table models and formats values for display.
     private void populateReports(ReportData data) {
         for (Object[] row : data.defaulters) {
             defaultersModel.addRow(new Object[]{row[0], row[1], row[2], "KSh " + row[3], "KSh " + row[4]});
@@ -340,11 +360,15 @@ public class ReportsPanel extends JPanel {
             revenueModel.addRow(new Object[]{row[0], currency(row[1]), currency(row[2]), currency(row[3]), currency(row[4])});
         }
         categoryChargesChart.setData(data.revenue);
-        for (Object[] row : data.contacts) {
-            Object[] displayRow = row.clone();
-            displayRow[7] = row[7] == null || ((Number) row[7]).intValue() == 0 ? "Pending" : row[7] + " Mbps";
-            displayRow[8] = row[8] == null ? "—" : currency(row[8]);
-            contactsModel.addRow(displayRow);
+        for (Institution institution : data.contacts) {
+            ServicePackage servicePackage = institution.getServicePackage();
+            Object bandwidth = servicePackage == null || servicePackage.getBandwidthMbps() == 0
+                    ? "Pending" : servicePackage.getBandwidthMbps() + " Mbps";
+            Object monthlyCost = servicePackage == null ? "—" : currency(servicePackage.getMonthlyCost());
+            Object connectionStatus = servicePackage == null ? "—" : servicePackage.getConnectionStatus();
+            contactsModel.addRow(new Object[]{institution.getId(), institution.getName(), institution.getCategory(),
+                    institution.getContactName(), institution.getContactPhone(), institution.getContactEmail(),
+                    institution.getRegistrationDate(), bandwidth, monthlyCost, connectionStatus});
         }
         for (Object[] row : data.institutionCharges) {
             Object[] displayRow = row.clone();
@@ -358,12 +382,12 @@ public class ReportsPanel extends JPanel {
         final List<Object[]> disconnected;
         final List<Object[]> infrastructure;
         final List<Object[]> revenue;
-        final List<Object[]> contacts;
+        final List<Institution> contacts;
         final List<Object[]> institutionCharges;
 
         ReportData(List<Object[]> defaulters, List<Object[]> disconnected,
                    List<Object[]> infrastructure, List<Object[]> revenue,
-                   List<Object[]> contacts, List<Object[]> institutionCharges) {
+                   List<Institution> contacts, List<Object[]> institutionCharges) {
             this.defaulters = defaulters;
             this.disconnected = disconnected;
             this.infrastructure = infrastructure;
@@ -393,6 +417,7 @@ public class ReportsPanel extends JPanel {
         }
 
         @Override
+        // Draws the chart or other custom content whenever Swing repaints this panel.
         protected void paintComponent(Graphics graphics) {
             super.paintComponent(graphics);
             Graphics2D g = (Graphics2D) graphics.create();
@@ -460,6 +485,7 @@ public class ReportsPanel extends JPanel {
             g.dispose();
         }
 
+        // Shortens large numeric chart labels so they fit in the available space.
         private String compactAmount(double amount) {
             if (amount >= 1_000_000) return String.format("%.1fM", amount / 1_000_000);
             if (amount >= 1_000) return String.format("%.0fK", amount / 1_000);
@@ -467,6 +493,7 @@ public class ReportsPanel extends JPanel {
         }
     }
 
+    // Formats a number as Kenyan shillings with commas and two decimal places.
     private String currency(Object value) {
         return String.format("KSh %,.2f", ((Number) value).doubleValue());
     }

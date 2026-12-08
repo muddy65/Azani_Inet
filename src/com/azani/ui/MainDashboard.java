@@ -10,6 +10,7 @@ import java.awt.*;
 import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
 
+/** Creates the main window and connects the application screens. */
 public class MainDashboard extends JFrame {
 
     // Shared colors used by the sidebar and its selected state.
@@ -21,6 +22,7 @@ public class MainDashboard extends JFrame {
     // Track which button is currently active
     private JButton activeButton;
 
+    // Stores the constructor inputs in this new MainDashboard object.
     public MainDashboard() {
         // Configure the application window before building its panels.
         setSize(1200, 750); // Optimized for modern screens
@@ -182,12 +184,14 @@ public class MainDashboard extends JFrame {
         // Hovering must not override the selected button color.
         btn.addMouseListener(new MouseAdapter() {
             @Override
+            // Changes the component appearance while the pointer is over it.
             public void mouseEntered(MouseEvent e) {
                 if (btn != activeButton) {
                     btn.setBackground(navyHover);
                 }
             }
             @Override
+            // Restores the component appearance after the pointer leaves it.
             public void mouseExited(MouseEvent e) {
                 if (btn != activeButton) {
                     btn.setBackground(navyBlue);
@@ -216,6 +220,7 @@ public class MainDashboard extends JFrame {
         });
     }
 
+    // Starts the Swing application by creating and displaying the main window on the UI thread.
     public static void main(String[] args) {
         try {
             javax.swing.UIManager.put("defaultFont", new java.awt.Font("Segoe UI", java.awt.Font.PLAIN, 14));

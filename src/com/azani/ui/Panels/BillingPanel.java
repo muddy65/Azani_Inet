@@ -11,6 +11,7 @@ import javax.swing.event.DocumentListener;
 import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
 
+/** Builds the billing screen for searching accounts, collecting payments, and requesting upgrades. */
 public class BillingPanel extends JPanel {
     
     // Components read or updated by billing actions.
@@ -28,6 +29,7 @@ public class BillingPanel extends JPanel {
     private double currentDiscountedCost = 0.0;
     private Runnable onDataChanged;
 
+    // Stores the constructor inputs in this new BillingPanel object.
     public BillingPanel() {
         setLayout(new BorderLayout());
         
@@ -223,10 +225,14 @@ public class BillingPanel extends JPanel {
         // --- 6. LOGIC & ACTION LISTENERS ---
 
         searchArea.getDocument().addDocumentListener(new DocumentListener(){
+            // Refreshes search results when text is inserted into the search field.
             public void insertUpdate(DocumentEvent e) { doSearch(); }
+            // Refreshes search results when text is removed from the search field.
             public void removeUpdate(DocumentEvent e) { doSearch(); }
+            // Refreshes search results when the search field document changes.
             public void changedUpdate(DocumentEvent e) { doSearch(); }
 
+            // Searches for the institution in the billing search field and refreshes the displayed match.
             private void doSearch() {
                 String text = searchArea.getText().trim();
                 if (text.length() > 2) {
@@ -251,6 +257,7 @@ public class BillingPanel extends JPanel {
 
         suggestionLabel.addMouseListener(new MouseAdapter(){
             @Override
+            // Responds to a click on the selected billing result.
             public void mouseClicked(MouseEvent e) {
                 if (suggestionLabel.getClientProperty("inst_id") != null) {
                     int instId = Integer.parseInt((String) suggestionLabel.getClientProperty("inst_id"));
@@ -389,6 +396,7 @@ public class BillingPanel extends JPanel {
 
     // Text field and button styling.
     
+    // Applies the shared visual style to this interface component.
     private void styleTextField(JTextField field) {
         field.setBackground(new Color(248, 250, 252));
         field.setForeground(new Color(15, 23, 42));
@@ -398,20 +406,24 @@ public class BillingPanel extends JPanel {
         ));
     }
 
+    // Applies the shared visual style to this interface component.
     private void applyHoverEffect(JButton btn, Color defaultColor, Color hoverColor) {
         btn.setBackground(defaultColor);
         btn.setCursor(new Cursor(Cursor.HAND_CURSOR)); 
         
         btn.addMouseListener(new java.awt.event.MouseAdapter() {
+            // Changes the component appearance while the pointer is over it.
             public void mouseEntered(java.awt.event.MouseEvent evt) {
                 btn.setBackground(hoverColor);
             }
+            // Restores the component appearance after the pointer leaves it.
             public void mouseExited(java.awt.event.MouseEvent evt) {
                 btn.setBackground(defaultColor); 
             }
         });
     }
 
+    // Clears old search and billing values before another account is handled.
     private void resetBillingForm() {
         searchArea.setText("");
         recordBtn.setEnabled(false);
@@ -429,6 +441,7 @@ public class BillingPanel extends JPanel {
         currentDiscountedCost = 0.0;
     }
 
+    // Stores a callback that the parent window can run after account data changes.
     public void setOnDataChanged(Runnable listener) {
         this.onDataChanged = listener;
     }

@@ -4,11 +4,14 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import com.azani.model.Institution;
 import com.azani.model.Infrastructure;
+import com.azani.model.ServicePackage;
 import com.azani.service.BillingManager;
 import java.util.List;
 import java.util.ArrayList;
 
+/** Reads and writes institution, subscription, dashboard, billing status, and report data in MySQL. */
 public class InstitutionDAO {
 
     // Registration validation queries.
@@ -138,6 +141,7 @@ public class InstitutionDAO {
         }
     }
 
+    // Adds one initial charge to the payment ledger using the supplied prepared statement.
     private void insertPayment(PreparedStatement stmt, int institutionId, String type, double amount, boolean currentBillingPeriod) throws SQLException {
         stmt.setInt(1, institutionId);
         stmt.setString(2, type);
@@ -193,14 +197,15 @@ public class InstitutionDAO {
         return null;
     }
 
-    /** Returns the eight most recently registered active institutions for the dashboard. */
+    /** Returns the 50t most recently registered active institutions for the dashboard. */
+    // Loads recent active institutions for the dashboard list.
     public List<Object[]> getRecentRegistrations() {
         List<Object[]> rows = new ArrayList<>();
         String sql = "SELECT i.institution_id, i.name, i.category, s.bandwidth_mbps, s.connection_status " +
                      "FROM institutions i " +
                      "LEFT JOIN subscriptions s ON i.institution_id = s.institution_id " +
-                     "WHERE s.connection_status = 'ACTIVE' " +
-                     "ORDER BY i.institution_id DESC LIMIT 8";
+                     "WHERE s.connection_status = 'ACTIVE' " + 
+                     "ORDER BY i.institution_id  LIMIT 50";
         try (Connection conn = DatabaseHelper.getConnection();
              PreparedStatement pstmt = conn.prepareStatement(sql);
              ResultSet rs = pstmt.executeQuery()) {
@@ -234,6 +239,7 @@ public class InstitutionDAO {
         return 0.0;
     }
 
+    // Counts the institution records in the database.
     public int getTotalInstitutions() {
         String sql = "SELECT COUNT(*) AS total FROM institutions";
         try (Connection conn = DatabaseHelper.getConnection();
@@ -246,6 +252,7 @@ public class InstitutionDAO {
         return 0;
     }
 
+    // Adds monthly subscription charges for active accounts.
     public double getMonthlyRevenue() {
         String sql = "SELECT SUM(monthly_cost) AS revenue FROM subscriptions WHERE connection_status = 'ACTIVE'";
         try (Connection conn = DatabaseHelper.getConnection();
@@ -259,6 +266,7 @@ public class InstitutionDAO {
     }
 
     /** Returns payment revenue grouped by month for the latest six months. */
+    // Groups payment revenue by month for the dashboard chart.
     public List<Object[]> getMonthlyRevenueHistory() {
         List<Object[]> rows = new ArrayList<>();
         String sql = "SELECT DATE_FORMAT(payment_date, '%b %y') AS month_label, SUM(amount) AS revenue " +
@@ -275,6 +283,7 @@ public class InstitutionDAO {
         return rows;
     }
 
+    // Counts subscriptions that have the requested connection status.
     public int getStatusCount(String status) {
         String sql = "SELECT COUNT(*) AS total FROM subscriptions WHERE connection_status = ?";
         try (Connection conn = DatabaseHelper.getConnection();
@@ -308,6 +317,7 @@ public class InstitutionDAO {
     }
 
     /** Applies overdue fines and disconnects accounts according to their billing period. */
+    // Applies overdue fines and disconnection fees to subscriptions that have reached the configured dates.
     public void runAutomatedBillingEngine() {
         // Move unpaid active accounts to overdue after their grace month and apply the fine once.
         String applyFinesSql = "UPDATE subscriptions " +
@@ -341,6 +351,7 @@ public class InstitutionDAO {
     }
     // Report queries.
 
+    // Loads the rows used by the defaulters report.
     public List<Object[]> getDefaultersReport() {
         List<Object[]> list = new ArrayList<>();
         String sql = "SELECT i.institution_id, i.name, i.category, s.monthly_cost, s.fine_amount " +
@@ -355,6 +366,7 @@ public class InstitutionDAO {
         return list;
     }
 
+    // Loads disconnected accounts and their current amounts due.
     public List<Object[]> getDisconnectedReport() {
         List<Object[]> list = new ArrayList<>();
         String sql = "SELECT i.institution_id, i.name, i.category, s.monthly_cost, s.fine_amount, s.reconnection_fee, " +
@@ -371,6 +383,7 @@ public class InstitutionDAO {
         return list;
     }
 
+    // Loads institution readiness, equipment counts, and infrastructure costs.
     public List<Object[]> getInfrastructureReport() {
         List<Object[]> list = new ArrayList<>();
         String sql = "SELECT i.institution_id, i.name, i.category, f.is_ready, f.pcs_required, f.lan_nodes_required, " +
@@ -390,6 +403,7 @@ public class InstitutionDAO {
         return list;
     }
 
+    // Groups current charges by institution category for the category report and chart.
     public List<Object[]> getCategoryRevenueReport() {
         List<Object[]> list = new ArrayList<>();
         String sql = "SELECT i.category, SUM(s.monthly_cost) AS monthly_charges, SUM(s.fine_amount) AS overdue_fines, " +
@@ -408,24 +422,33 @@ public class InstitutionDAO {
         return list;
     }
 
-    public List<Object[]> getContactsDirectory() {
-        List<Object[]> list = new ArrayList<>();
+    // Loads institution contact and subscription information for the directory.
+    public List<Institution> getContactsDirectory() {
+        List<Institution> list = new ArrayList<>();
         String sql = "SELECT i.institution_id, i.name, i.category, i.contact_name, i.contact_phone, i.contact_email, " +
-                     "i.registration_date, s.bandwidth_mbps, s.monthly_cost, s.connection_status " +
+                     "i.registration_date, s.subscription_id, s.bandwidth_mbps, s.monthly_cost, s.connection_status " +
                      "FROM institutions i LEFT JOIN subscriptions s ON i.institution_id = s.institution_id ORDER BY i.name";
         try (Connection conn = DatabaseHelper.getConnection();
              PreparedStatement pstmt = conn.prepareStatement(sql);
              ResultSet rs = pstmt.executeQuery()) {
             while (rs.next()) {
-                list.add(new Object[]{rs.getInt("institution_id"), rs.getString("name"), rs.getString("category"),
-                        rs.getString("contact_name"), rs.getString("contact_phone"), rs.getString("contact_email"),
-                        rs.getDate("registration_date"), rs.getInt("bandwidth_mbps"), rs.getDouble("monthly_cost"),
-                        rs.getString("connection_status")});
+                int institutionId = rs.getInt("institution_id");
+                ServicePackage servicePackage = null;
+                int subscriptionId = rs.getInt("subscription_id");
+                if (!rs.wasNull()) {
+                    servicePackage = new ServicePackage(subscriptionId, institutionId,
+                            rs.getInt("bandwidth_mbps"), rs.getDouble("monthly_cost"),
+                            rs.getString("connection_status"));
+                }
+                list.add(new Institution(institutionId, rs.getString("name"), rs.getString("category"),
+                        rs.getString("contact_name"), rs.getString("contact_phone"),
+                        rs.getString("contact_email"), rs.getDate("registration_date"), servicePackage));
             }
         } catch (SQLException e) { e.printStackTrace(); }
         return list;
     }
 
+    // Loads initial charges, payment totals, and current subscription balances by institution.
     public List<Object[]> getInstitutionChargesReport() {
         List<Object[]> list = new ArrayList<>();
         String sql = "SELECT i.institution_id, i.name, i.category, " +

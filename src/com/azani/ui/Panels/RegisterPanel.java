@@ -7,6 +7,7 @@ import javax.swing.*;
 import java.awt.*;
 import java.awt.event.ItemEvent;
 
+/** Builds the institution registration form and its charge preview. */
 public class RegisterPanel extends JPanel {
     
     // Shared colors for the registration form.
@@ -35,6 +36,7 @@ public class RegisterPanel extends JPanel {
     private String calculatedInputSignature;
     private Runnable onDataChanged;
 
+    // Stores the constructor inputs in this new RegisterPanel object.
     public RegisterPanel() {
         setLayout(new BorderLayout());
         setBackground(bgApp); 
@@ -130,7 +132,7 @@ public class RegisterPanel extends JPanel {
         infrastructure.setMaximumSize(new Dimension(Integer.MAX_VALUE, 65));
         infrastructure.setAlignmentX(Component.LEFT_ALIGNMENT); 
 
-        String[] bandwidth = {"4 MBPS", "10 MBPS", "20 MBPS", "25 MBPS", "50 MBPS"};
+        String[] bandwidth = {"4 MBPS Ksh 1,200", "10 MBPS Ksh 2,000", "20 MBPS Ksh 3,500", "25 MBPS Ksh 4,000", "50 MBPS Ksh 7,000"};
         bandwidthBox = new JComboBox<>(bandwidth);
         styleComboBox(bandwidthBox);
 
@@ -295,6 +297,7 @@ public class RegisterPanel extends JPanel {
 
     // --- HELPER METHODS ---
 
+    // Applies the shared visual style to this interface component.
     private void styleTextField(JTextField field) {
         field.setBackground(bgApp);
         field.setForeground(textDark);
@@ -305,6 +308,7 @@ public class RegisterPanel extends JPanel {
         ));
     }
     
+    // Applies the shared visual style to this interface component.
     private void styleComboBox(JComboBox<String> box) {
         box.setBackground(bgApp);
         box.setForeground(textDark);
@@ -312,6 +316,7 @@ public class RegisterPanel extends JPanel {
         box.setCursor(new Cursor(Cursor.HAND_CURSOR));
     }
 
+    // Applies the shared visual style to this interface component.
     private void applyHoverEffect(JButton btn, Color defaultColor, Color hoverColor) {
         btn.setBackground(defaultColor);
         btn.setForeground(Color.WHITE);
@@ -319,15 +324,18 @@ public class RegisterPanel extends JPanel {
         btn.setCursor(new Cursor(Cursor.HAND_CURSOR)); 
         
         btn.addMouseListener(new java.awt.event.MouseAdapter() {
+            // Changes the component appearance while the pointer is over it.
             public void mouseEntered(java.awt.event.MouseEvent evt) {
                 btn.setBackground(hoverColor);
             }
+            // Restores the component appearance after the pointer leaves it.
             public void mouseExited(java.awt.event.MouseEvent evt) {
                 btn.setBackground(defaultColor); 
             }
         });
     }
 
+    // Places a label and its input component together as one form row.
     private JPanel createInputGroup(String labelText, JComponent inputComponent) {
         JPanel group = new JPanel(new BorderLayout(0, 8)); 
         group.setOpaque(false); 
@@ -344,6 +352,7 @@ public class RegisterPanel extends JPanel {
         return group;
     }
     
+    // Checks registration fields and shows a message if an entered value is invalid.
     private boolean validateInputs() {
         errorLabel.setText(" "); 
         
@@ -378,6 +387,7 @@ public class RegisterPanel extends JPanel {
         return true;
     }
 
+    // Builds a string from current form values to detect whether the form has changed.
     private String inputSignature() {
         return instName.getText().trim() + "|" + comboBox.getSelectedIndex() + "|" + contactName.getText().trim()
                 + "|" + phoneNumber.getText().trim() + "|" + contactEmail.getText().trim() + "|"
@@ -385,6 +395,7 @@ public class RegisterPanel extends JPanel {
                 + pcsField.getText().trim() + "|" + lanNodesField.getText().trim();
     }
 
+    // Calculates registration charges and displays the total in the form.
     private void calculateAndDisplayBill() {
         String bwText = bandwidthBox.getSelectedItem().toString();
         currentBandwidth = Integer.parseInt(bwText.split(" ")[0]);
@@ -422,6 +433,7 @@ public class RegisterPanel extends JPanel {
         calculatedInputSignature = inputSignature();
     }
 
+    // Resets registration fields and the charge preview for another entry.
     private void clearForm() {
         instName.setText("");
         comboBox.setSelectedIndex(0);
@@ -441,6 +453,7 @@ public class RegisterPanel extends JPanel {
         hardwarePanel.setVisible(true);
     }
 
+    // Stores a callback that the parent window can run after account data changes.
     public void setOnDataChanged(Runnable listener) {
         this.onDataChanged = listener;
     }

@@ -11,12 +11,16 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
-/** Creates JDBC connections using environment variables or the project .env file. */
+/** Creates configured JDBC connections for the application database. */
 public final class DatabaseHelper {
     private static final String DEFAULT_URL = "jdbc:mysql://localhost:3306/azani_isp";
+    private static final String DB_user = "muddy";
+    private static final String DBpass = "@muddy";
 
+    // Stores the constructor inputs in this new DatabaseHelper object.
     private DatabaseHelper() {}
 
+    // Reads configured database settings, opens a MySQL connection, and returns it to the caller.
     public static Connection getConnection() throws SQLException {
         Map<String, String> fileSettings;
         try {
@@ -26,8 +30,8 @@ public final class DatabaseHelper {
         }
 
         String url = setting("DB_URL", fileSettings, DEFAULT_URL);
-        String user = setting("DB_USER", fileSettings, null);
-        String password = setting("DB_PASSWORD", fileSettings, null);
+        String user = setting("DB_USER", fileSettings, DB_user);
+        String password = setting("DB_PASSWORD", fileSettings, DBpass);
         if (user == null || password == null) {
             throw new SQLException("Database credentials are missing. Set DB_USER and DB_PASSWORD in the environment or .env file.");
         }
@@ -40,6 +44,7 @@ public final class DatabaseHelper {
         }
     }
 
+    // Chooses a setting from the environment, configuration file, or supplied default.
     private static String setting(String key, Map<String, String> fileSettings, String defaultValue) {
         String value = System.getenv(key);
         if (value != null && !value.isBlank()) return value.trim();
@@ -48,6 +53,7 @@ public final class DatabaseHelper {
     }
 
     /** Reads simple KEY=value entries; environment variables override these values. */
+    // Reads KEY=value settings from the configuration file into a map.
     private static Map<String, String> readEnvFile(Path path) throws IOException {
         Map<String, String> settings = new HashMap<>();
         if (!Files.isRegularFile(path)) return settings;

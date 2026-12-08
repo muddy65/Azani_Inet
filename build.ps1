@@ -31,7 +31,7 @@ Write-Host ">>> [1/7] Cleaning previous build directories..." -ForegroundColor C
 Remove-Item -Recurse -Force "jar_contents" -ErrorAction SilentlyContinue
 Remove-Item -Recurse -Force "out" -ErrorAction SilentlyContinue
 Remove-Item -Recurse -Force "app_input" -ErrorAction SilentlyContinue
-Remove-Item -Recurse -Force "build" -ErrorAction SilentlyContinue
+#Remove-Item -Recurse -Force "build" -ErrorAction SilentlyContinue
 
 New-Item -ItemType Directory -Path "out" | Out-Null
 New-Item -ItemType Directory -Path "jar_contents" | Out-Null
@@ -70,8 +70,8 @@ Write-Host ">>> [6/7] Configuring app metadata (Author: muddy)..." -ForegroundCo
 Write-Host ">>> [7/7] Compiling installer via jpackage with desktop shortcut & custom icon..." -ForegroundColor Cyan
 $jpackageArgs = @(
     "--type", "exe",
-    "--name", "Azani Wifi System",
-    "--app-version", "1.0.3",
+    "--name", "Azani Wifi",
+    "--app-version", "1.0.4",
     "--vendor", "muddy",
     "--copyright", "Copyright Â© 2026 muddy",
     "--input", "app_input",
