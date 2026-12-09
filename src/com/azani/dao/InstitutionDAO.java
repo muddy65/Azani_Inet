@@ -482,4 +482,141 @@ public class InstitutionDAO {
         return list;
     }
 
+    /** Loads complete profile, subscription, infrastructure, and itemized payments for one institution. */
+    public InstitutionDetails getInstitutionDetails(int institutionId) {
+        String detailSql = "SELECT i.institution_id, i.name, i.category, i.contact_name, i.contact_phone, i.contact_email, i.registration_date, " +
+                "s.subscription_id, s.bandwidth_mbps, s.monthly_cost, s.fine_amount, s.reconnection_fee, s.connection_status, s.billing_period, s.overdue_since, " +
+                "f.institution_id AS infra_id, f.is_ready, f.pcs_required, f.lan_nodes_required, f.pc_cost, f.lan_cost, f.legacy_hardware_cost, f.installation_fee " +
+                "FROM institutions i " +
+                "LEFT JOIN subscriptions s ON s.institution_id = i.institution_id " +
+                "LEFT JOIN infrastructure f ON f.institution_id = i.institution_id " +
+                "WHERE i.institution_id = ?";
+        String paymentsSql = "SELECT payment_id, payment_type, amount, payment_date, billing_period " +
+                "FROM payments WHERE institution_id = ? ORDER BY payment_date DESC, payment_id DESC";
+
+        try (Connection conn = DatabaseHelper.getConnection();
+             PreparedStatement detailStmt = conn.prepareStatement(detailSql)) {
+            detailStmt.setInt(1, institutionId);
+            try (ResultSet rs = detailStmt.executeQuery()) {
+                if (!rs.next()) return null;
+
+                boolean hasSubscription = rs.getObject("subscription_id") != null;
+                boolean hasInfrastructure = rs.getObject("infra_id") != null;
+
+                List<Object[]> payments = new ArrayList<>();
+                double totalPaid = 0.0;
+                try (PreparedStatement payStmt = conn.prepareStatement(paymentsSql)) {
+                    payStmt.setInt(1, institutionId);
+                    try (ResultSet payRs = payStmt.executeQuery()) {
+                        while (payRs.next()) {
+                            double amount = payRs.getDouble("amount");
+                            totalPaid += amount;
+                            payments.add(new Object[]{
+                                payRs.getInt("payment_id"),
+                                payRs.getString("payment_type"),
+                                amount,
+                                payRs.getDate("payment_date"),
+                                payRs.getDate("billing_period")
+                            });
+                        }
+                    }
+                }
+
+                return new InstitutionDetails(
+                        rs.getInt("institution_id"),
+                        rs.getString("name"),
+                        rs.getString("category"),
+                        rs.getString("contact_name"),
+                        rs.getString("contact_phone"),
+                        rs.getString("contact_email"),
+                        rs.getDate("registration_date"),
+                        hasSubscription,
+                        rs.getInt("bandwidth_mbps"),
+                        rs.getDouble("monthly_cost"),
+                        rs.getDouble("fine_amount"),
+                        rs.getDouble("reconnection_fee"),
+                        rs.getString("connection_status"),
+                        rs.getDate("billing_period"),
+                        rs.getDate("overdue_since"),
+                        hasInfrastructure,
+                        rs.getBoolean("is_ready"),
+                        rs.getInt("pcs_required"),
+                        rs.getInt("lan_nodes_required"),
+                        rs.getDouble("pc_cost"),
+                        rs.getDouble("lan_cost"),
+                        rs.getDouble("legacy_hardware_cost"),
+                        rs.getDouble("installation_fee"),
+                        totalPaid,
+                        payments
+                );
+            }
+        } catch (SQLException e) {
+            System.err.println("Error loading institution details: " + e.getMessage());
+            return null;
+        }
+    }
+
+    /** Bundles an institution's full details and payment history for the detail dialog and PDF export. */
+    public static final class InstitutionDetails {
+        public final int id;
+        public final String name;
+        public final String category;
+        public final String contactName;
+        public final String contactPhone;
+        public final String contactEmail;
+        public final java.sql.Date registrationDate;
+        public final boolean hasSubscription;
+        public final int bandwidthMbps;
+        public final double monthlyCost;
+        public final double fineAmount;
+        public final double reconnectionFee;
+        public final String connectionStatus;
+        public final java.sql.Date billingPeriod;
+        public final java.sql.Date overdueSince;
+        public final boolean hasInfrastructure;
+        public final boolean infrastructureReady;
+        public final int pcsRequired;
+        public final int lanNodesRequired;
+        public final double pcCost;
+        public final double lanCost;
+        public final double legacyHardwareCost;
+        public final double installationFee;
+        public final double totalPaid;
+        public final List<Object[]> payments;
+
+        public InstitutionDetails(int id, String name, String category, String contactName, String contactPhone,
+                                  String contactEmail, java.sql.Date registrationDate, boolean hasSubscription,
+                                  int bandwidthMbps, double monthlyCost, double fineAmount, double reconnectionFee,
+                                  String connectionStatus, java.sql.Date billingPeriod, java.sql.Date overdueSince,
+                                  boolean hasInfrastructure, boolean infrastructureReady, int pcsRequired,
+                                  int lanNodesRequired, double pcCost, double lanCost, double legacyHardwareCost,
+                                  double installationFee, double totalPaid, List<Object[]> payments) {
+            this.id = id;
+            this.name = name;
+            this.category = category;
+            this.contactName = contactName;
+            this.contactPhone = contactPhone;
+            this.contactEmail = contactEmail;
+            this.registrationDate = registrationDate;
+            this.hasSubscription = hasSubscription;
+            this.bandwidthMbps = bandwidthMbps;
+            this.monthlyCost = monthlyCost;
+            this.fineAmount = fineAmount;
+            this.reconnectionFee = reconnectionFee;
+            this.connectionStatus = connectionStatus;
+            this.billingPeriod = billingPeriod;
+            this.overdueSince = overdueSince;
+            this.hasInfrastructure = hasInfrastructure;
+            this.infrastructureReady = infrastructureReady;
+            this.pcsRequired = pcsRequired;
+            this.lanNodesRequired = lanNodesRequired;
+            this.pcCost = pcCost;
+            this.lanCost = lanCost;
+            this.legacyHardwareCost = legacyHardwareCost;
+            this.installationFee = installationFee;
+            this.totalPaid = totalPaid;
+            this.payments = payments;
+        }
+    }
+
 }

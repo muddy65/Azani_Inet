@@ -70,8 +70,8 @@ Write-Host ">>> [6/7] Configuring app metadata (Author: muddy)..." -ForegroundCo
 Write-Host ">>> [7/7] Compiling installer via jpackage with desktop shortcut & custom icon..." -ForegroundColor Cyan
 $jpackageArgs = @(
     "--type", "exe",
-    "--name", "Azani Wifi",
-    "--app-version", "1.0.4",
+    "--name", "Azani Wifi sys",
+    "--app-version", "1.0.5",
     "--vendor", "muddy",
     "--copyright", "Copyright Â© 2026 muddy",
     "--input", "app_input",

@@ -2,10 +2,15 @@ package com.azani.ui.Panels;
 
 import com.azani.dao.InstitutionDAO;
 import com.azani.service.BillingManager;
+import com.azani.service.PdfExportService;
+import com.azani.service.PdfExportService.DetailSection;
 
 import javax.swing.*;
 import java.awt.*;
 import java.awt.event.ItemEvent;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
 
 /** Builds the institution registration form and its charge preview. */
 public class RegisterPanel extends JPanel {
@@ -234,6 +239,12 @@ public class RegisterPanel extends JPanel {
         calcBtn.setBorderPainted(false);
         applyHoverEffect(calcBtn, primaryAccent, new Color(2, 132, 199)); // Slate hover
 
+        JButton exportBtn = new JButton("Export PDF");
+        exportBtn.setFont(new Font("Segoe UI", Font.BOLD, 14));
+        exportBtn.setPreferredSize(new Dimension(150, 40));
+        exportBtn.setBorderPainted(false);
+        applyHoverEffect(exportBtn, new Color(51, 65, 85), new Color(30, 41, 59));
+
         JButton submitBtn = new JButton("Confirm Registration");
         submitBtn.setFont(new Font("Segoe UI", Font.BOLD, 14));
         submitBtn.setPreferredSize(new Dimension(200, 40));
@@ -241,6 +252,7 @@ public class RegisterPanel extends JPanel {
         applyHoverEffect(submitBtn, successGreen, new Color(4, 120, 87)); // Emerald hover
 
         buttonPanel.add(calcBtn);
+        buttonPanel.add(exportBtn);
         buttonPanel.add(submitBtn);
         
         registrationPanel.add(buttonPanel);
@@ -254,6 +266,8 @@ public class RegisterPanel extends JPanel {
             calculateAndDisplayBill();
             isBillCalculated = true;
         });
+
+        exportBtn.addActionListener(e -> exportPreRegistrationPdf());
 
         submitBtn.addActionListener(e -> {
             if (!validateInputs()) return;
@@ -431,6 +445,85 @@ public class RegisterPanel extends JPanel {
         
         billDisplay.setText(bill.toString());
         calculatedInputSignature = inputSignature();
+    }
+
+    /** Exports the entered institution details, infrastructure requirements, and charge breakdown to PDF before registering. */
+    private void exportPreRegistrationPdf() {
+        if (!validateInputs()) return;
+        calculateAndDisplayBill();
+        isBillCalculated = true;
+
+        String name = instName.getText().trim().toUpperCase();
+        String category = comboBox.getSelectedItem().toString();
+        String cName = contactName.getText().trim();
+        String cPhone = phoneNumber.getText().trim();
+        String cEmail = contactEmail.getText().trim().toLowerCase();
+        boolean ready = requirements.isSelected();
+        int pcCount = ready ? 0 : Integer.parseInt(pcsField.getText().trim());
+        int lanNodes = ready ? 0 : Integer.parseInt(lanNodesField.getText().trim());
+
+        double regFee = BillingManager.REGISTRATION_FEE;
+        double monthlyCost = BillingManager.getMonthlyBandwidthCost(currentBandwidth);
+        double installFee = ready ? BillingManager.INSTALLATION_FEE_READY : 0.0;
+        double pcCost = ready ? 0.0 : BillingManager.calculatePcCost(pcCount);
+        double lanCost = ready ? 0.0 : BillingManager.calculateLanCost(lanNodes);
+        double totalInitial = regFee + monthlyCost + installFee + pcCost + lanCost;
+
+        Path outputPath = PdfExportService.choosePdfDestination(this, name + "_Requirements");
+        if (outputPath == null) return;
+
+        List<DetailSection> sections = new ArrayList<>();
+        sections.add(new DetailSection("Institution & Contact Details", List.of(
+                new String[]{"Institution Name", name},
+                new String[]{"Institution Type", category},
+                new String[]{"Contact Person", cName},
+                new String[]{"Contact Phone", cPhone},
+                new String[]{"Contact Email", cEmail},
+                new String[]{"Status", "Pre-Registration Requirements"}
+        )));
+        sections.add(new DetailSection("Service & Infrastructure Requirements", List.of(
+                new String[]{"Desired Bandwidth", currentBandwidth + " Mbps"},
+                new String[]{"Connectivity Ready", ready ? "Yes (Meets Requirements)" : "No (Hardware Needed)"},
+                new String[]{"PCs Required", String.valueOf(pcCount)},
+                new String[]{"LAN Nodes Required", String.valueOf(lanNodes)}
+        )));
+
+        String[] headers = {"Requirement Item", "Details", "Amount (KSh)"};
+        List<String[]> rows = new ArrayList<>();
+        rows.add(new String[]{"Registration Fee", "One-time institution registration", String.format("KSh %,.2f", regFee)});
+        rows.add(new String[]{"1st Month Bandwidth", currentBandwidth + " Mbps monthly subscription", String.format("KSh %,.2f", monthlyCost)});
+        if (ready) {
+            rows.add(new String[]{"Installation Fee", "Site meets connectivity requirements", String.format("KSh %,.2f", installFee)});
+        } else {
+            rows.add(new String[]{"Computers (PCs)", pcCount + " PC(s) @ KSh 40,000.00 each", String.format("KSh %,.2f", pcCost)});
+            rows.add(new String[]{"LAN Nodes", lanNodes + " LAN node(s)", String.format("KSh %,.2f", lanCost)});
+        }
+
+        String subtitle = "Pre-Registration Requirements & Cost Summary | " + category;
+        String footer = String.format("TOTAL INITIAL AMOUNT DUE: KSh %,.2f", totalInitial);
+
+        new SwingWorker<Void, Void>() {
+            @Override
+            protected Void doInBackground() throws Exception {
+                PdfExportService.exportDetailsAndTableReport(
+                        outputPath, name, subtitle, sections, "Initial Requirements & Charges", headers, rows, footer);
+                return null;
+            }
+
+            @Override
+            protected void done() {
+                try {
+                    get();
+                    JOptionPane.showMessageDialog(RegisterPanel.this,
+                            "Pre-registration requirements PDF saved to:\n" + outputPath.toAbsolutePath(),
+                            "Export Successful", JOptionPane.INFORMATION_MESSAGE);
+                } catch (Exception ex) {
+                    JOptionPane.showMessageDialog(RegisterPanel.this,
+                            "Could not export PDF: " + ex.getMessage(),
+                            "Export Failed", JOptionPane.ERROR_MESSAGE);
+                }
+            }
+        }.execute();
     }
 
     // Resets registration fields and the charge preview for another entry.
